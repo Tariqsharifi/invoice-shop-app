@@ -73,6 +73,9 @@ function wordSimilarity(a, b) {
  * امتیاز شباهت بین عبارت جستجو و نام یک کالا (0 تا 1).
  * منطق: هر کلمه‌ی جستجو باید حداقل یک کلمه‌ی نزدیک در نام کالا پیدا کند
  * (تطابق دقیق یا حداکثر ۱-۲ حرف اختلاف تایپی)، به‌علاوه تطابق زیررشته‌ای ساده.
+ *
+ * توجه: این تابع برای تشخیص کالای تکراری هنگام ذخیره فاکتور
+ * (findMatchingProduct) استفاده می‌شود. برای جستجوی کاربر از searchScore استفاده کن.
  */
 function fuzzyScore(query, productName) {
   const nq = normalizePersian(query);
@@ -106,17 +109,56 @@ function fuzzyScore(query, productName) {
 }
 
 /**
+ * امتیاز جستجوی کاربر: همه‌ی کلمه‌های سرچ باید در نام کالا باشند (با هر ترتیبی).
+ * اعداد فقط با تطابق کامل (۱۲ ≠ ۱۲۰). غلط تایپی فقط برای کلمات ۴ حرف به بالا.
+ * خروجی 0 یعنی کالا نامربوط است و نمایش داده نمی‌شود.
+ */
+function searchScore(query, productName) {
+  const nq = normalizePersian(query);
+  const np = normalizePersian(productName);
+  if (!nq || !np) return 0;
+
+  const qTokens = tokenize(nq);
+  const pTokens = tokenize(np);
+  let total = 0;
+
+  for (const qt of qTokens) {
+    const isNum = /^\d+$/.test(qt);
+    let best = 0;
+    for (const pt of pTokens) {
+      let s = 0;
+      if (pt === qt) s = 1;
+      else if (isNum) s = 0;
+      else if (pt.startsWith(qt)) s = 0.85;
+      else if (qt.length >= 2 && pt.includes(qt)) s = 0.7;
+      else if (qt.length >= 4 && pt.length >= 4) {
+        const sim = wordSimilarity(qt, pt);
+        if (sim >= 0.75) s = sim * 0.6;
+      }
+      if (s > best) best = s;
+    }
+    if (best === 0) return 0; // یک کلمه پیدا نشد = کل کالا رد
+    total += best;
+  }
+
+  let score = total / qTokens.length;
+  if (np.includes(nq)) score += 0.3;   // عبارت پشت‌سرهم مثل سرچ
+  if (np.startsWith(nq)) score += 0.1; // شروع نام کالا
+  return score;
+}
+
+/**
  * فهرست کالاها را بر اساس شباهت به عبارت جستجو مرتب و فیلتر می‌کند.
  * products: [{id, name, ...}]
- * برمی‌گرداند: [{...product, score}] مرتب‌شده نزولی، فقط موارد بالاتر از حد آستانه
+ * برمی‌گرداند: [{...product, score}] مرتب‌شده نزولی، فقط کالاهای مرتبط
  */
-function fuzzySearchProducts(query, products, { minScore = 0.45, limit = 30 } = {}) {
+function fuzzySearchProducts(query, products, { limit = 30 } = {}) {
   if (!query || !query.trim()) return [];
-  const scored = products
-    .map((p) => ({ ...p, score: fuzzyScore(query, p.name) }))
-    .filter((p) => p.score >= minScore)
-    .sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit);
+  return products
+    .map((p) => ({ ...p, score: searchScore(query, p.name) }))
+    .filter((p) => p.score > 0)
+    .sort((a, b) => b.score - a.score || a.name.length - b.name.length)
+    .slice(0, limit);
 }
 
 /**
@@ -140,6 +182,7 @@ function findMatchingProduct(name, existingProducts, threshold = 0.82) {
 window.SearchUtils = {
   normalizePersian,
   fuzzyScore,
+  searchScore,
   fuzzySearchProducts,
   findMatchingProduct,
 };

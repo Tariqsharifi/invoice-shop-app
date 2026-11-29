@@ -100,12 +100,18 @@ const DB = {
   /** برای صفحه «کالاهای ثبت‌شده»: هر کالا + آخرین قیمتش در یک کوئری */
   async getProductsWithLastPrice() {
     const products = await this.getAllProducts();
-    const { data: purchases, error } = await client
-      .from("purchases")
-      .select("product_id, unit_price, purchase_date")
-      .order("purchase_date", { ascending: false });
-    if (error) throw error;
-
+        const purchases = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client
+        .from("purchases")
+        .select("product_id, unit_price, purchase_date")
+        .order("purchase_date", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + 999);
+      if (error) throw error;
+      purchases.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
     const lastByProduct = new Map();
     for (const row of purchases ?? []) {
       if (!lastByProduct.has(row.product_id)) {

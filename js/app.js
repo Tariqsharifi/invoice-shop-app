@@ -425,7 +425,7 @@ const SearchPage = {
     $("#search-input").value = "";
     $("#search-results").innerHTML = "";
     $("#search-input").focus();
-    if (!this.loaded) this.preload();
+      this.preload();
   },
 
   async preload() {

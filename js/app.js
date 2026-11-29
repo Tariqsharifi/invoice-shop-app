@@ -951,6 +951,164 @@ const InvoiceDetail = {
 // ---------------------------------------------------------------------
 // راه‌اندازی
 // ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+// ویرایش کالا از صفحه جستجو: نام + تعداد و قیمت هر خرید
+// ---------------------------------------------------------------------
+const ProductEditor = {
+  product: null,
+  history: [],
+
+  async open(product) {
+    this.product = product;
+    $("#product-detail-body").innerHTML = `<p class="hint">در حال بارگذاری…</p>`;
+    $("#product-detail-modal").hidden = false;
+    try {
+      this.history = await DB.getProductHistory(product.id);
+      this.render();
+    } catch (err) {
+      console.error(err);
+      $("#product-detail-body").innerHTML = `<div class="empty-state">خطا در بارگذاری اطلاعات</div>`;
+    }
+  },
+
+  rowHtml(h) {
+    return `
+      <div class="history-row" data-pid="${h.id}">
+        <span class="hr-name">${formatDateFa(h.purchase_date)}${h.supplier_name ? " · " + escapeHtml(h.supplier_name) : ""}<br>${h.quantity} × ${formatToman(h.unit_price)}</span>
+        <span class="h-price">${formatToman(h.total_price)}</span>
+        <span class="hr-actions">
+          <button class="icon-btn" data-pe-edit="${h.id}" type="button">✏️</button>
+          <button class="icon-btn icon-btn-danger" data-pe-del="${h.id}" type="button">🗑</button>
+        </span>
+      </div>`;
+  },
+
+  render() {
+    $("#product-detail-body").innerHTML = `
+      <h2>✏️ ویرایش کالا</h2>
+      <div class="item-edit-field">
+        <label>نام کالا</label>
+        <input type="text" id="pe-name" value="${escapeHtml(this.product.name)}" />
+      </div>
+      <button class="btn btn-primary btn-full" id="pe-save-name" type="button" style="margin-top:8px;">ذخیره نام</button>
+      <p class="hint" style="margin-top:14px;">سابقه خرید (برای تغییر تعداد یا قیمت روی ✏️ بزن):</p>
+      <div class="history-list" id="pe-history">
+        ${this.history.length
+          ? this.history.map((h) => this.rowHtml(h)).join("")
+          : `<div class="empty-state">هنوز خریدی ثبت نشده</div>`}
+      </div>`;
+    $("#pe-save-name").addEventListener("click", () => this.saveName());
+    const list = $("#pe-history");
+    $$("[data-pe-edit]", list).forEach((b) =>
+      b.addEventListener("click", () => this.editRow(b.dataset.peEdit)));
+    $$("[data-pe-del]", list).forEach((b) =>
+      b.addEventListener("click", () => this.deleteRow(b.dataset.peDel)));
+  },
+
+  editRow(id) {
+    const h = this.history.find((x) => String(x.id) === String(id));
+    const row = document.querySelector(`#pe-history .history-row[data-pid="${id}"]`);
+    if (!h || !row) return;
+    row.innerHTML = `
+      <div class="item-edit-form">
+        <div class="item-edit-field">
+          <label>تعداد</label>
+          <input type="number" inputmode="decimal" class="pe-qty" value="${h.quantity}" />
+        </div>
+        <div class="item-edit-field">
+          <label>قیمت واحد</label>
+          <input type="number" inputmode="decimal" class="pe-price" value="${h.unit_price}" />
+        </div>
+        <div class="item-edit-btns">
+          <button class="btn btn-primary pe-save" type="button">ذخیره</button>
+          <button class="btn btn-secondary pe-cancel" type="button">انصراف</button>
+        </div>
+      </div>`;
+    row.querySelector(".pe-save").addEventListener("click", () => this.saveRow(h, row));
+    row.querySelector(".pe-cancel").addEventListener("click", () => this.render());
+  },
+
+  async saveRow(h, row) {
+    const quantity = row.querySelector(".pe-qty").value;
+    const unitPrice = row.querySelector(".pe-price").value;
+    setLoading(true, "در حال ذخیره…");
+    try {
+      await DB.updatePurchaseItem(h.id, h.invoice_id, { quantity, unitPrice });
+      this.history = await DB.getProductHistory(this.product.id);
+      this.render();
+      showToast("ویرایش شد ✅", "success");
+      SearchPage.runSearch($("#search-input").value);
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  async deleteRow(id) {
+    const h = this.history.find((x) => String(x.id) === String(id));
+    if (!h) return;
+    if (!confirm("این خرید حذف بشه؟")) return;
+    setLoading(true, "در حال حذف…");
+    try {
+      await DB.deletePurchaseItem(h.id, h.invoice_id);
+      this.history = await DB.getProductHistory(this.product.id);
+      this.render();
+      showToast("حذف شد", "success");
+      SearchPage.runSearch($("#search-input").value);
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در حذف", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  async saveName() {
+    const name = $("#pe-name").value.trim().replace(/\s+/g, " ");
+    if (!name) {
+      showToast("نام کالا نمی‌تونه خالی باشه", "error");
+      return;
+    }
+    if (name === this.product.name) return;
+
+    const norm = SearchUtils.normalizePersian(name);
+    const dup = SearchPage.allProducts.find(
+      (x) => x.id !== this.product.id && x.normalized_name === norm
+    );
+    if (dup && !confirm(
+      "کالایی با همین نام هست:\n" + dup.name +
+      "\n\nادغام بشن؟ همه خریدهای این کالا به اون منتقل میشه."
+    )) return;
+
+    setLoading(true, "در حال ذخیره…");
+    try {
+      if (dup) {
+        const c = window.DB_CLIENT;
+        const r1 = await c.from("purchases").update({ product_id: dup.id }).eq("product_id", this.product.id);
+        if (r1.error) throw r1.error;
+        const r2 = await c.from("products").delete().eq("id", this.product.id);
+        if (r2.error) throw r2.error;
+        $("#product-detail-modal").hidden = true;
+        showToast("ادغام شد ✅", "success");
+      } else {
+        await DB.updateProductName(this.product.id, name);
+        this.product.name = name;
+        showToast("نام ویرایش شد ✅", "success");
+      }
+      SearchPage.loaded = false;
+      await SearchPage.preload();
+      SearchPage.runSearch($("#search-input").value);
+      if (Router.current === "products") ProductsPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+};
 function initModals() {
   $("#btn-close-invoice-modal").addEventListener("click", () => { $("#invoice-detail-modal").hidden = true; });
   $("#btn-close-product-modal").addEventListener("click", () => { $("#product-detail-modal").hidden = true; });

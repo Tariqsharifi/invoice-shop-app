@@ -37,6 +37,18 @@ function tokenize(normalized) {
   return normalized.split(" ").filter(Boolean);
 }
 
+/**
+ * بین عدد و حروف چسبیده فاصله می‌گذارد (فقط برای جستجو):
+ * «12عددی» ← «12 عددی» ، «ترشی3لیتری» ← «ترشی 3 لیتری»
+ */
+function splitDigitsFromLetters(s) {
+  return s
+    .replace(/(\d)(?=[^\d\s])/g, "$1 ")
+    .replace(/([^\d\s])(?=\d)/g, "$1 ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** فاصله ویرایشی (Levenshtein) بین دو رشته کوتاه (نام کالا/کلمه) */
 function levenshtein(a, b) {
   const m = a.length, n = b.length;
@@ -71,11 +83,8 @@ function wordSimilarity(a, b) {
 
 /**
  * امتیاز شباهت بین عبارت جستجو و نام یک کالا (0 تا 1).
- * منطق: هر کلمه‌ی جستجو باید حداقل یک کلمه‌ی نزدیک در نام کالا پیدا کند
- * (تطابق دقیق یا حداکثر ۱-۲ حرف اختلاف تایپی)، به‌علاوه تطابق زیررشته‌ای ساده.
- *
- * توجه: این تابع برای تشخیص کالای تکراری هنگام ذخیره فاکتور
- * (findMatchingProduct) استفاده می‌شود. برای جستجوی کاربر از searchScore استفاده کن.
+ * فقط برای صفحه‌ی «کالاهای ثبت‌شده» (فیلتر) استفاده می‌شود.
+ * برای جستجوی اصلی از searchScore و برای تشخیص تکراری از findMatchingProduct.
  */
 function fuzzyScore(query, productName) {
   const nq = normalizePersian(query);
@@ -111,11 +120,12 @@ function fuzzyScore(query, productName) {
 /**
  * امتیاز جستجوی کاربر: همه‌ی کلمه‌های سرچ باید در نام کالا باشند (با هر ترتیبی).
  * اعداد فقط با تطابق کامل (۱۲ ≠ ۱۲۰). غلط تایپی فقط برای کلمات ۴ حرف به بالا.
+ * عددِ چسبیده به حروف (مثل «۱۲عددی») جدا حساب می‌شود.
  * خروجی 0 یعنی کالا نامربوط است و نمایش داده نمی‌شود.
  */
 function searchScore(query, productName) {
-  const nq = normalizePersian(query);
-  const np = normalizePersian(productName);
+  const nq = splitDigitsFromLetters(normalizePersian(query));
+  const np = splitDigitsFromLetters(normalizePersian(productName));
   if (!nq || !np) return 0;
 
   const qTokens = tokenize(nq);
@@ -162,21 +172,36 @@ function fuzzySearchProducts(query, products, { limit = 30 } = {}) {
 }
 
 /**
- * برای جلوگیری از ساخت کالای تکراری هنگام ذخیره فاکتور: نزدیک‌ترین
- * کالای موجود را پیدا می‌کند. اگر شباهت بالای آستانه بود همان را برگردان،
- * وگرنه null یعنی باید کالای جدید ساخته شود.
+ * برای جلوگیری از ساخت کالای تکراری هنگام ذخیره فاکتور.
+ * سخت‌گیرانه: فقط اسم کاملاً یکسان (بعد از نرمال‌سازی) یا با حداکثر
+ * ۱ تا ۲ حرف غلط تایپی، آن‌هم فقط وقتی همه‌ی اعداد دقیقاً برابر باشند.
+ * اگر نبود null برمی‌گرداند یعنی باید کالای جدید ساخته شود.
  */
-function findMatchingProduct(name, existingProducts, threshold = 0.82) {
-  let best = null;
-  let bestScore = 0;
+function findMatchingProduct(name, existingProducts) {
+  const nq = normalizePersian(name);
+  if (!nq) return null;
+
+  // ۱) تطابق کامل بعد از نرمال‌سازی
   for (const p of existingProducts) {
-    const score = fuzzyScore(name, p.name);
-    if (score > bestScore) {
-      bestScore = score;
+    if (normalizePersian(p.name) === nq) return p;
+  }
+
+  // ۲) غلط تایپی خیلی کوچک: همه‌ی اعداد باید دقیقاً یکی باشند
+  const nums = (s) => (s.match(/\d+/g) || []).join(",");
+  const qNums = nums(nq);
+  let best = null;
+  let bestSim = 0;
+  for (const p of existingProducts) {
+    const np = normalizePersian(p.name);
+    if (Math.abs(np.length - nq.length) > 2) continue;
+    if (nums(np) !== qNums) continue;
+    const sim = wordSimilarity(nq, np);
+    if (sim > bestSim) {
+      bestSim = sim;
       best = p;
     }
   }
-  return bestScore >= threshold ? best : null;
+  return bestSim >= 0.92 ? best : null;
 }
 
 window.SearchUtils = {

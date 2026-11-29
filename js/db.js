@@ -288,3 +288,64 @@ const DB = {
   },
 };
 window.DB = DB;
+// ===== ابزار موقت: کپی لیست کالاها (بعد از اصلاح اسم‌ها پاکش کن) =====
+(function () {
+  function addBtn() {
+    const btn = document.createElement("button");
+    btn.textContent = "📋 لیست کالاها";
+    btn.style.cssText =
+      "position:fixed;bottom:80px;left:12px;z-index:99999;padding:10px 14px;" +
+      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+
+    btn.onclick = async () => {
+      try {
+        btn.textContent = "...";
+        const products = await DB.getAllProducts();
+        const text = products
+          .map((p) => {
+            const sid = String(p.id);
+            return (sid.length > 8 ? sid.slice(0, 8) : sid) + " | " + p.name;
+          })
+          .join("\n");
+        btn.textContent = "📋 لیست کالاها";
+
+        const box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+          "display:flex;flex-direction:column;gap:8px;";
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.readOnly = true;
+        ta.style.cssText = "flex:1;font-size:13px;direction:ltr;";
+        const copy = document.createElement("button");
+        copy.textContent = "کپی همه (" + products.length + " کالا)";
+        copy.style.cssText = "padding:12px;font-size:16px;";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch (e) {
+            ta.select();
+            ta.setSelectionRange(0, text.length);
+            document.execCommand("copy");
+          }
+          copy.textContent = "✅ کپی شد";
+        };
+        const close = document.createElement("button");
+        close.textContent = "بستن";
+        close.style.cssText = "padding:12px;font-size:16px;";
+        close.onclick = () => box.remove();
+        box.append(ta, copy, close);
+        document.body.appendChild(box);
+      } catch (e) {
+        btn.textContent = "📋 لیست کالاها";
+        alert("خطا: " + e.message);
+      }
+    };
+    document.body.appendChild(btn);
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addBtn);
+  } else {
+    addBtn();
+  }
+})();

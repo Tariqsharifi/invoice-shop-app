@@ -461,10 +461,17 @@ const SearchPage = {
     for (const product of matches) {
       const card = document.createElement("div");
       card.className = "result-card";
-      card.innerHTML = `
-        <div class="result-card-title">${escapeHtml(product.name)}</div>
+            card.innerHTML = `
+        <div class="result-card-title" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <span>${escapeHtml(product.name)}</span>
+          <button class="icon-btn" data-edit-product type="button" aria-label="ویرایش">✏️</button>
+        </div>
         <div class="result-card-meta"><span>در حال بارگذاری…</span></div>`;
       card.addEventListener("click", () => ProductDetail.open(product));
+      card.querySelector("[data-edit-product]").addEventListener("click", (e) => {
+        e.stopPropagation();
+        ProductEditor.open(product);
+      });
       box.appendChild(card);
       this.fillLastPrice(card, product.id);
     }

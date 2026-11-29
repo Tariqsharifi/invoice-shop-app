@@ -15,15 +15,22 @@ const DB = {
   // ---------------------------------------------------------------
   // محصولات
   // ---------------------------------------------------------------
-  async getAllProducts() {
-    const { data, error } = await client
-      .from("products")
-      .select("id, name, normalized_name, created_at")
-      .order("name", { ascending: true });
-    if (error) throw error;
-    return data ?? [];
+    async getAllProducts() {
+    const all = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await client
+        .from("products")
+        .select("id, name, normalized_name, created_at")
+        .order("name", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      all.push(...(data ?? []));
+      if (!data || data.length < pageSize) break;
+    }
+    return all;
   },
-
   async createProduct(name) {
     const { data, error } = await client
       .from("products")

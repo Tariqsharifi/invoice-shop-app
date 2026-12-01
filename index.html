@@ -125,110 +125,18 @@
   </section>
 
   <!-- ================= جستجوی کالا ================= -->
-  const SearchPage = {
-  allProducts: [],
-  loaded: false,
+    <section class="page" id="page-search" data-page="search" hidden>
+    <header class="page-header">
+      <button class="back-btn" data-nav="home">→</button>
+      <h2>جستجوی کالا</h2>
+    </header>
 
-  onEnter() {
-    $("#search-input").value = "";
-    $("#search-qty-input").value = "";
-    $("#search-results").innerHTML = "";
-    $("#search-input").focus();
-    this.preload();
-  },
-
-  async preload() {
-    try {
-      this.allProducts = await DB.getAllProducts();
-      this.loaded = true;
-    } catch (err) {
-      console.error(err);
-    }
-  },
-
-  init() {
-    let debounceTimer;
-    const trigger = () => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => this.runSearch(), 180);
-    };
-    $("#search-input").addEventListener("input", trigger);
-    $("#search-qty-input").addEventListener("input", trigger);
-  },
-
-  async runSearch() {
-    const box = $("#search-results");
-    const query = $("#search-input").value.trim();
-    const qtyRaw = $("#search-qty-input").value.trim();
-    if (!query && !qtyRaw) { box.innerHTML = ""; return; }
-    if (!this.loaded) await this.preload();
-
-    let matches;
-    if (qtyRaw) {
-      const qty = Number(SearchUtils.normalizePersian(qtyRaw));
-      if (!Number.isFinite(qty)) {
-        box.innerHTML = `<div class="empty-state">تعداد باید عدد باشه.</div>`;
-        return;
-      }
-      let ids;
-      try {
-        ids = await DB.getProductIdsByQuantity(qty);
-      } catch (err) {
-        console.error(err);
-        showToast("خطا در جستجو", "error");
-        return;
-      }
-      matches = query
-        ? SearchUtils.fuzzySearchProducts(query, this.allProducts, { limit: 1000 })
-            .filter((p) => ids.has(p.id))
-        : this.allProducts.filter((p) => ids.has(p.id));
-    } else {
-      matches = SearchUtils.fuzzySearchProducts(query, this.allProducts);
-    }
-
-    if (!matches.length) {
-      box.innerHTML = `<div class="empty-state">چیزی پیدا نشد. اسم دیگه‌ای امتحان کن.</div>`;
-      return;
-    }
-
-    box.innerHTML = "";
-    for (const product of matches) {
-      const card = document.createElement("div");
-      card.className = "result-card";
-      card.innerHTML = `
-        <div class="result-card-title" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-          <span>${escapeHtml(product.name)}</span>
-          <button class="icon-btn" data-edit-product type="button" aria-label="ویرایش">✏️</button>
-        </div>
-        <div class="result-card-meta"><span>در حال بارگذاری…</span></div>`;
-      card.addEventListener("click", () => ProductDetail.open(product));
-      card.querySelector("[data-edit-product]").addEventListener("click", (e) => {
-        e.stopPropagation();
-        ProductEditor.open(product);
-      });
-      box.appendChild(card);
-      this.fillLastPrice(card, product.id);
-    }
-  },
-
-  async fillLastPrice(card, productId) {
-    try {
-      const history = await DB.getProductHistory(productId);
-      const meta = $(".result-card-meta", card);
-      if (!history.length) {
-        meta.innerHTML = `<span>هنوز خریدی ثبت نشده</span>`;
-        return;
-      }
-      const last = history[0];
-      meta.innerHTML = `
-        <span>آخرین خرید: ${formatDateFa(last.purchase_date)} — ${history.length} بار خریداری‌شده</span>
-        <span class="price-pill">${formatToman(last.unit_price)}</span>`;
-    } catch (err) {
-      console.error(err);
-    }
-  },
-};
-
+    <div class="page-body">
+      <input type="search" id="search-input" class="search-box" placeholder="مثلاً چسب ۵ سانتی…" autocomplete="off" />
+      <input type="text" id="search-qty-input" class="search-box" inputmode="numeric" placeholder="تعداد (مثلاً ۱۲)" autocomplete="off" />
+      <div id="search-results" class="search-results"></div>
+    </div>
+  </section>
   <!-- ================= کالاهای ثبت‌شده ================= -->
   <section class="page" id="page-products" data-page="products" hidden>
     <header class="page-header">

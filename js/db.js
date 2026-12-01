@@ -96,7 +96,23 @@ const DB = {
     if (error) throw error;
     return data ?? [];
   },
-
+  /** آی‌دی همه کالاهایی که حداقل یک بار با این تعداد خریده شده‌اند */
+  async getProductIdsByQuantity(qty) {
+    const q = Number(qty);
+    if (!Number.isFinite(q)) return new Set();
+    const ids = new Set();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await client
+        .from("purchases")
+        .select("product_id")
+        .eq("quantity", q)
+        .range(from, from + 999);
+      if (error) throw error;
+      (data ?? []).forEach((r) => ids.add(r.product_id));
+      if (!data || data.length < 1000) break;
+    }
+    return ids;
+  },
   /** برای صفحه «کالاهای ثبت‌شده»: هر کالا + آخرین قیمتش در یک کوئری */
   async getProductsWithLastPrice() {
     const products = await this.getAllProducts();

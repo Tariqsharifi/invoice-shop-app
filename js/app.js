@@ -543,15 +543,24 @@ const ProductDetail = {
           <p class="hint">آخرین خرید: ${formatDateFa(last.purchase_date)} — تعداد کل خریدها: ${history.length}</p>
         ` : `<div class="empty-state">هنوز سابقه خریدی برای این کالا ثبت نشده</div>`}
         ${history.length ? `
+          <p class="hint">برای حذف فقط یک خرید، روی 🗑 همون ردیف بزن:</p>
           <div class="history-list">
             ${history.map((h) => `
               <div class="history-row">
-                <span class="hr-name">${formatDateFa(h.purchase_date)}${h.supplier_name ? " · " + escapeHtml(h.supplier_name) : ""}</span>
-                <span class="h-price">${formatToman(h.unit_price)}</span>
+                <span class="hr-name">${formatDateFa(h.purchase_date)}${h.supplier_name ? " · " + escapeHtml(h.supplier_name) : ""}<br>${h.quantity} × ${formatToman(h.unit_price)}</span>
+                <span class="h-price">${formatToman(h.total_price)}</span>
+                <span class="hr-actions">
+                  <button class="icon-btn icon-btn-danger" data-pd-del="${h.id}" type="button" aria-label="حذف این خرید">🗑</button>
+                </span>
               </div>`).join("")}
           </div>` : ""}
-        <button class="btn btn-danger btn-full" id="btn-delete-product" style="margin-top:14px;">🗑 حذف این کالا</button>
+        <button class="btn btn-danger btn-full" id="btn-delete-product" style="margin-top:14px;">🗑 حذف کل کالا با همه خریدهاش</button>
       `;
+
+      $$("[data-pd-del]", body).forEach((btn) => {
+        btn.addEventListener("click", () => this.deleteRow(product, history, btn.dataset.pdDel));
+      });
+
       $("#btn-delete-product").addEventListener("click", async () => {
         if (!confirm("مطمئنی می‌خوای این کالا و کل سابقه خریدش حذف بشه؟")) return;
         setLoading(true, "در حال حذف…");
@@ -560,7 +569,7 @@ const ProductDetail = {
           $("#product-detail-modal").hidden = true;
           showToast("کالا حذف شد", "success");
           if (Router.current === "products") ProductsPage.onEnter();
-          if (Router.current === "search") SearchPage.runSearch($("#search-input").value);
+          if (Router.current === "search") SearchPage.runSearch();
         } catch (err) {
           console.error(err);
           showToast("خطا در حذف کالا", "error");
@@ -571,6 +580,31 @@ const ProductDetail = {
     } catch (err) {
       console.error(err);
       body.innerHTML = `<div class="empty-state">خطا در بارگذاری اطلاعات</div>`;
+    }
+  },
+
+  async deleteRow(product, history, id) {
+    const h = history.find((x) => String(x.id) === String(id));
+    if (!h) return;
+    if (!confirm(`فقط این خرید حذف بشه؟\n${formatDateFa(h.purchase_date)} — ${h.quantity} × ${formatToman(h.unit_price)}`)) return;
+
+    setLoading(true, "در حال حذف…");
+    try {
+      if (h.invoice_id) {
+        await DB.deletePurchaseItem(h.id, h.invoice_id);
+      } else {
+        const { error } = await window.DB_CLIENT.from("purchases").delete().eq("id", h.id);
+        if (error) throw error;
+      }
+      showToast("خرید حذف شد", "success");
+      await this.open(product);
+      if (Router.current === "search") SearchPage.runSearch();
+      if (Router.current === "products") ProductsPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در حذف", "error");
+    } finally {
+      setLoading(false);
     }
   },
 };

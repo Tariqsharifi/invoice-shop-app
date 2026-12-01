@@ -818,3 +818,85 @@ window.DB = DB;
     addBtn();
   }
 })();
+// ===== ابزار موقت: جابه‌جایی دکمه‌های شناور با انگشت =====
+(function () {
+  const KEY = "floating-btn-pos:";
+  const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
+
+  function place(btn, left, top) {
+    const w = btn.offsetWidth, h = btn.offsetHeight;
+    btn.style.left = clamp(left, 0, window.innerWidth - w) + "px";
+    btn.style.top = clamp(top, 0, window.innerHeight - h) + "px";
+    btn.style.bottom = "auto";
+    btn.style.right = "auto";
+  }
+
+  function makeDraggable(btn) {
+    if (btn.dataset.draggable) return;
+    btn.dataset.draggable = "1";
+    const label = btn.textContent.trim();
+    btn.style.touchAction = "none";
+    btn.style.userSelect = "none";
+    btn.style.webkitUserSelect = "none";
+    btn.style.opacity = "0.9";
+
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY + label) || "null");
+      if (s) place(btn, s.l, s.t);
+    } catch (e) {}
+
+    const orig = btn.onclick;
+    btn.onclick = function (e) {
+      if (btn._moved) { btn._moved = false; return; }
+      return orig && orig.call(btn, e);
+    };
+
+    let active = false, moved = false, startX = 0, startY = 0, baseL = 0, baseT = 0;
+
+    btn.addEventListener("pointerdown", (e) => {
+      active = true;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      const r = btn.getBoundingClientRect();
+      baseL = r.left;
+      baseT = r.top;
+      try { btn.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    btn.addEventListener("pointermove", (e) => {
+      if (!active) return;
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 8) return;
+      moved = true;
+      e.preventDefault();
+      place(btn, baseL + dx, baseT + dy);
+    });
+
+    const end = () => {
+      if (!active) return;
+      active = false;
+      if (moved) {
+        btn._moved = true;
+        setTimeout(() => { btn._moved = false; }, 350);
+        try {
+          const r = btn.getBoundingClientRect();
+          localStorage.setItem(KEY + label, JSON.stringify({ l: r.left, t: r.top }));
+        } catch (err) {}
+      }
+    };
+    btn.addEventListener("pointerup", end);
+    btn.addEventListener("pointercancel", end);
+  }
+
+  function scan() {
+    document.querySelectorAll("button").forEach((b) => {
+      if (b.style.position === "fixed" && b.style.zIndex === "99999") makeDraggable(b);
+    });
+  }
+
+  scan();
+  document.addEventListener("DOMContentLoaded", scan);
+  setTimeout(scan, 500);
+  new MutationObserver(scan).observe(document.body, { childList: true });
+})();

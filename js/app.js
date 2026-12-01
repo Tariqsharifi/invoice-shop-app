@@ -423,9 +423,10 @@ const SearchPage = {
 
   onEnter() {
     $("#search-input").value = "";
+    $("#search-qty-input").value = "";
     $("#search-results").innerHTML = "";
     $("#search-input").focus();
-      this.preload();
+    this.preload();
   },
 
   async preload() {
@@ -439,19 +440,44 @@ const SearchPage = {
 
   init() {
     let debounceTimer;
-    $("#search-input").addEventListener("input", (e) => {
+    const trigger = () => {
       clearTimeout(debounceTimer);
-      const q = e.target.value;
-      debounceTimer = setTimeout(() => this.runSearch(q), 180);
-    });
+      debounceTimer = setTimeout(() => this.runSearch(), 180);
+    };
+    $("#search-input").addEventListener("input", trigger);
+    $("#search-qty-input").addEventListener("input", trigger);
   },
 
-  async runSearch(query) {
+  async runSearch() {
     const box = $("#search-results");
-    if (!query.trim()) { box.innerHTML = ""; return; }
+    const query = $("#search-input").value.trim();
+    const qtyRaw = $("#search-qty-input").value.trim();
+    if (!query && !qtyRaw) { box.innerHTML = ""; return; }
     if (!this.loaded) await this.preload();
 
-    const matches = SearchUtils.fuzzySearchProducts(query, this.allProducts);
+    let matches;
+    if (qtyRaw) {
+      const qty = Number(SearchUtils.normalizePersian(qtyRaw));
+      if (!Number.isFinite(qty)) {
+        box.innerHTML = `<div class="empty-state">تعداد باید عدد باشه.</div>`;
+        return;
+      }
+      let ids;
+      try {
+        ids = await DB.getProductIdsByQuantity(qty);
+      } catch (err) {
+        console.error(err);
+        showToast("خطا در جستجو", "error");
+        return;
+      }
+      matches = query
+        ? SearchUtils.fuzzySearchProducts(query, this.allProducts, { limit: 1000 })
+            .filter((p) => ids.has(p.id))
+        : this.allProducts.filter((p) => ids.has(p.id));
+    } else {
+      matches = SearchUtils.fuzzySearchProducts(query, this.allProducts);
+    }
+
     if (!matches.length) {
       box.innerHTML = `<div class="empty-state">چیزی پیدا نشد. اسم دیگه‌ای امتحان کن.</div>`;
       return;
@@ -461,7 +487,7 @@ const SearchPage = {
     for (const product of matches) {
       const card = document.createElement("div");
       card.className = "result-card";
-            card.innerHTML = `
+      card.innerHTML = `
         <div class="result-card-title" style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <span>${escapeHtml(product.name)}</span>
           <button class="icon-btn" data-edit-product type="button" aria-label="ویرایش">✏️</button>
@@ -494,7 +520,6 @@ const SearchPage = {
     }
   },
 };
-
 // ---------------------------------------------------------------------
 // جزئیات یک کالا (مودال با سابقه قیمت)
 // ---------------------------------------------------------------------

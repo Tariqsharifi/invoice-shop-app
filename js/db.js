@@ -378,3 +378,121 @@ window.DB = DB;
     addBtn();
   }
 })();
+// ===== ابزار موقت: گزارش خریدها به تفکیک ماه شمسی (بعد از استفاده پاکش کن) =====
+(function () {
+  const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
+  const pad = (n) => String(n).padStart(2, "0");
+
+  function jalaliParts(isoDate) {
+    const d = new Date(isoDate + "T12:00:00");
+    const parts = new Intl.DateTimeFormat("en-US-u-ca-persian", {
+      year: "numeric", month: "numeric", day: "numeric",
+    }).formatToParts(d);
+    const get = (t) => Number(parts.find((p) => p.type === t).value);
+    return { y: get("year"), m: get("month"), d: get("day") };
+  }
+
+  async function loadAll() {
+    const all = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await window.DB_CLIENT
+        .from("purchases")
+        .select("id, quantity, unit_price, total_price, purchase_date, products(name)")
+        .order("purchase_date", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw error;
+      all.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+    return all;
+  }
+
+  function buildText(key, rows) {
+    const y = Math.floor(key / 100), m = key % 100;
+    const sum = rows.reduce((s, r) => s + (Number(r.total_price) || 0), 0);
+    const lines = rows.map((r) => {
+      const j = jalaliParts(r.purchase_date);
+      return `${j.y}/${pad(j.m)}/${pad(j.d)} | ${r.products?.name ?? "—"} | ${r.quantity} | ${r.unit_price}`;
+    });
+    return `${MONTHS[m - 1]} ${y} — ${rows.length} ردیف — جمع ${sum}\n` + lines.join("\n");
+  }
+
+  function addBtn() {
+    const btn = document.createElement("button");
+    btn.textContent = "📅 گزارش ماه";
+    btn.style.cssText =
+      "position:fixed;bottom:130px;left:12px;z-index:99999;padding:10px 14px;" +
+      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+
+    btn.onclick = async () => {
+      try {
+        btn.textContent = "...";
+        const rows = await loadAll();
+        btn.textContent = "📅 گزارش ماه";
+
+        const groups = new Map();
+        for (const r of rows) {
+          if (!r.purchase_date) continue;
+          const j = jalaliParts(r.purchase_date);
+          const key = j.y * 100 + j.m;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(r);
+        }
+        const keys = [...groups.keys()].sort((a, b) => b - a);
+        if (!keys.length) { alert("خریدی ثبت نشده"); return; }
+
+        const box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+          "display:flex;flex-direction:column;gap:8px;";
+
+        const sel = document.createElement("select");
+        sel.style.cssText = "padding:12px;font-size:16px;";
+        keys.forEach((k) => {
+          const o = document.createElement("option");
+          o.value = k;
+          o.textContent = `${MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)} (${groups.get(k).length} ردیف)`;
+          sel.appendChild(o);
+        });
+
+        const ta = document.createElement("textarea");
+        ta.readOnly = true;
+        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
+        const show = () => { ta.value = buildText(Number(sel.value), groups.get(Number(sel.value))); };
+        sel.onchange = show;
+        show();
+
+        const copy = document.createElement("button");
+        copy.textContent = "کپی این ماه";
+        copy.style.cssText = "padding:12px;font-size:16px;";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(ta.value);
+          } catch (e) {
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            document.execCommand("copy");
+          }
+          copy.textContent = "✅ کپی شد";
+        };
+        const close = document.createElement("button");
+        close.textContent = "بستن";
+        close.style.cssText = "padding:12px;font-size:16px;";
+        close.onclick = () => box.remove();
+
+        box.append(sel, ta, copy, close);
+        document.body.appendChild(box);
+      } catch (e) {
+        btn.textContent = "📅 گزارش ماه";
+        alert("خطا: " + e.message);
+      }
+    };
+    document.body.appendChild(btn);
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addBtn);
+  } else {
+    addBtn();
+  }
+})();

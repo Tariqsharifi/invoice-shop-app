@@ -652,3 +652,169 @@ window.DB = DB;
     addBtn();
   }
 })();
+// ===== ابزار موقت ۳: کالاهای با قیمت یکسان/نزدیک (بعد از استفاده پاکش کن) =====
+(function () {
+  const fa = (n) => Number(n).toLocaleString("fa-IR");
+
+  async function loadLastPrices() {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await window.DB_CLIENT
+        .from("purchases")
+        .select("id, product_id, unit_price, purchase_date, products(id, name)")
+        .order("purchase_date", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, from + 999);
+      if (error) throw error;
+      rows.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+    const last = new Map();
+    for (const r of rows) {
+      if (!r.products || last.has(r.product_id)) continue;
+      last.set(r.product_id, {
+        id: r.products.id,
+        name: r.products.name,
+        price: Number(r.unit_price) || 0,
+      });
+    }
+    return [...last.values()].filter((p) => p.price > 0);
+  }
+
+  function tokens(name) {
+    const n = SearchUtils.normalizePersian(name)
+      .replace(/(\d)(?=[^\d\s])/g, "$1 ")
+      .replace(/([^\d\s])(?=\d)/g, "$1 ");
+    return new Set(n.split(/\s+/).filter(Boolean));
+  }
+
+  function similar(a, b) {
+    let common = 0;
+    for (const t of a) if (b.has(t)) common++;
+    const min = Math.min(a.size, b.size);
+    return min > 0 && common / min >= 0.6;
+  }
+
+  function groupsOf(products, tolPct, needSimilar) {
+    const sorted = [...products].sort((a, b) => a.price - b.price);
+    const clusters = [];
+    let cur = [];
+    let anchor = 0;
+    for (const p of sorted) {
+      if (cur.length && p.price <= anchor * (1 + tolPct / 100)) {
+        cur.push(p);
+      } else {
+        if (cur.length) clusters.push(cur);
+        cur = [p];
+        anchor = p.price;
+      }
+    }
+    if (cur.length) clusters.push(cur);
+
+    const out = [];
+    for (const c of clusters) {
+      if (c.length < 2) continue;
+      if (!needSimilar) { out.push(c); continue; }
+      const tk = c.map((p) => tokens(p.name));
+      const keep = c.filter((_, i) => tk.some((t, j) => j !== i && similar(tk[i], t)));
+      if (keep.length >= 2) out.push(keep);
+    }
+    return out;
+  }
+
+  function buildText(groups) {
+    return groups.map((g) => {
+      const lo = g[0].price, hi = g[g.length - 1].price;
+      const head = lo === hi ? `💲 ${lo}` : `💲 ${lo} تا ${hi}`;
+      return head + ` — ${g.length} کالا\n` +
+        g.map((p) => `${String(p.id).slice(0, 8)} | ${p.name} | ${p.price}`).join("\n");
+    }).join("\n\n");
+  }
+
+  const MODES = {
+    same_sim: { label: "قیمت یکسان + اسم شبیه", tol: 0, sim: true },
+    same: { label: "فقط قیمت یکسان", tol: 0, sim: false },
+    near_sim: { label: "قیمت تا ۲٪ فرق + اسم شبیه", tol: 2, sim: true },
+  };
+
+  function addBtn() {
+    const btn = document.createElement("button");
+    btn.textContent = "💲 قیمت‌های یکسان";
+    btn.style.cssText =
+      "position:fixed;bottom:180px;left:12px;z-index:99999;padding:10px 14px;" +
+      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+
+    btn.onclick = async () => {
+      try {
+        btn.textContent = "...";
+        const products = await loadLastPrices();
+        btn.textContent = "💲 قیمت‌های یکسان";
+
+        const box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+          "display:flex;flex-direction:column;gap:8px;direction:rtl;";
+
+        const sel = document.createElement("select");
+        sel.style.cssText = "padding:12px;font-size:15px;";
+        Object.entries(MODES).forEach(([k, m]) => {
+          const o = document.createElement("option");
+          o.value = k;
+          o.textContent = m.label;
+          sel.appendChild(o);
+        });
+
+        const summary = document.createElement("div");
+        summary.style.cssText =
+          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
+          "font-size:15px;line-height:1.9;font-weight:600;";
+
+        const ta = document.createElement("textarea");
+        ta.readOnly = true;
+        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
+
+        const show = () => {
+          const m = MODES[sel.value];
+          const groups = groupsOf(products, m.tol, m.sim);
+          const count = groups.reduce((s, g) => s + g.length, 0);
+          summary.innerHTML =
+            `کل کالاهای دارای قیمت: ${fa(products.length)}<br>` +
+            `${fa(groups.length)} گروه — ${fa(count)} کالا`;
+          ta.value = groups.length ? buildText(groups) : "موردی پیدا نشد";
+        };
+        sel.onchange = show;
+        show();
+
+        const copy = document.createElement("button");
+        copy.textContent = "کپی";
+        copy.style.cssText = "padding:12px;font-size:16px;";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(ta.value);
+          } catch (e) {
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            document.execCommand("copy");
+          }
+          copy.textContent = "✅ کپی شد";
+        };
+        const close = document.createElement("button");
+        close.textContent = "بستن";
+        close.style.cssText = "padding:12px;font-size:16px;";
+        close.onclick = () => box.remove();
+
+        box.append(sel, summary, ta, copy, close);
+        document.body.appendChild(box);
+      } catch (e) {
+        btn.textContent = "💲 قیمت‌های یکسان";
+        alert("خطا: " + e.message);
+      }
+    };
+    document.body.appendChild(btn);
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addBtn);
+  } else {
+    addBtn();
+  }
+})();

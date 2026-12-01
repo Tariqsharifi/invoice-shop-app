@@ -382,7 +382,6 @@ window.DB = DB;
     addBtn();
   }
 })();
-
 // ===== ابزار موقت ۲: گزارش خریدها به تفکیک ماه شمسی (بعد از استفاده پاکش کن) =====
 (function () {
   const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
@@ -400,13 +399,17 @@ window.DB = DB;
     const get = (t) => Number(parts.find((p) => p.type === t).value);
     return { y: get("year"), m: get("month"), d: get("day") };
   }
+  const jdate = (iso) => {
+    const j = jalaliParts(iso);
+    return `${j.y}/${pad(j.m)}/${pad(j.d)}`;
+  };
 
   async function loadAll() {
     const all = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await window.DB_CLIENT
         .from("purchases")
-        .select("id, invoice_id, quantity, unit_price, total_price, purchase_date, products(name)")
+        .select("id, invoice_id, quantity, unit_price, total_price, purchase_date, supplier_name, products(name)")
         .order("purchase_date", { ascending: true })
         .order("id", { ascending: true })
         .range(from, from + 999);
@@ -417,10 +420,11 @@ window.DB = DB;
     return all;
   }
 
+  const sumOf = (rows) => rows.reduce((s, r) => s + (Number(r.total_price) || 0), 0);
+
   function stats(rows) {
-    const sum = rows.reduce((s, r) => s + (Number(r.total_price) || 0), 0);
     const invoices = new Set(rows.map((r) => r.invoice_id).filter(Boolean)).size;
-    return { count: rows.length, invoices, sum };
+    return { count: rows.length, invoices, sum: sumOf(rows) };
   }
 
   /** اسم‌هایی که در این ماه بیشتر از یک بار ثبت شده‌اند + تعداد تکرارشان */
@@ -437,14 +441,90 @@ window.DB = DB;
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "fa"));
   }
 
-  function buildText(key, rows) {
+  /** ردیف‌ها را بر اساس فاکتور جمع می‌کند */
+  function invoiceGroups(rows) {
+    const map = new Map();
+    for (const r of rows) {
+      const id = r.invoice_id ?? "none";
+      if (!map.has(id)) {
+        map.set(id, { id, date: r.purchase_date, supplier: r.supplier_name || "—", rows: [] });
+      }
+      map.get(id).rows.push(r);
+    }
+    return [...map.values()]
+      .map((g) => ({ ...g, count: g.rows.length, sum: sumOf(g.rows) }))
+      .sort((a, b) => a.date.localeCompare(b.date) || b.sum - a.sum);
+  }
+  const invKey = (v) => `${v.date}|${v.count}|${v.sum}`;
+
+  /** فاکتورهایی که تاریخ، تعداد قلم و جمعشان دقیقاً یکی است = احتمالاً دوبار ثبت شده */
+  function dupInvoiceInfo(invs) {
+    const counts = new Map();
+    invs.forEach((v) => counts.set(invKey(v), (counts.get(invKey(v)) || 0) + 1));
+    const keys = new Set([...counts].filter(([, c]) => c > 1).map(([k]) => k));
+    let extra = 0;
+    for (const v of invs) {
+      const c = counts.get(invKey(v));
+      if (c > 1) extra += v.sum / c * (c - 1) / c * c / c; // محاسبه پایین‌تر دقیق‌تر انجام می‌شود
+    }
+    extra = 0;
+    const seen = new Set();
+    for (const v of invs) {
+      const k = invKey(v);
+      if (keys.has(k)) {
+        if (seen.has(k)) extra += v.sum;
+        else seen.add(k);
+      }
+    }
+    return { keys, extra, groups: keys.size };
+  }
+
+  /** ردیف‌هایی که تعداد × قیمت واحد با مبلغ کلشان نمی‌خواند */
+  function badRows(rows) {
+    return rows.filter((r) => {
+      const calc = (Number(r.quantity) || 0) * (Number(r.unit_price) || 0);
+      const tot = Number(r.total_price) || 0;
+      return Math.abs(calc - tot) > Math.max(10, tot * 0.01);
+    });
+  }
+
+  function line(r) {
+    return `${jdate(r.purchase_date)} | ${r.products?.name ?? "—"} | ${r.quantity} | ${r.unit_price} | ${r.total_price}`;
+  }
+
+  function buildView(key, rows, view) {
     const y = Math.floor(key / 100), m = key % 100;
     const st = stats(rows);
-    const lines = rows.map((r) => {
-      const j = jalaliParts(r.purchase_date);
-      return `${j.y}/${pad(j.m)}/${pad(j.d)} | ${r.products?.name ?? "—"} | ${r.quantity} | ${r.unit_price}`;
-    });
-    return `${MONTHS[m - 1]} ${y} — ${st.count} قلم — ${st.invoices} فاکتور — جمع ${st.sum}\n` + lines.join("\n");
+    const head = `${MONTHS[m - 1]} ${y} — ${st.count} قلم — ${st.invoices} فاکتور — جمع ${st.sum}`;
+
+    if (view === "invoices") {
+      const invs = invoiceGroups(rows);
+      const info = dupInvoiceInfo(invs);
+      const lines = invs.map((v) =>
+        `${jdate(v.date)} | ${v.supplier} | ${v.count} قلم | ${v.sum}${info.keys.has(invKey(v)) ? " ⚠️ تکراری؟" : ""}`
+      );
+      return head + "\n(تاریخ | فروشنده | تعداد قلم | جمع فاکتور)\n" + lines.join("\n");
+    }
+
+    if (view === "suspects") {
+      const invs = invoiceGroups(rows);
+      const info = dupInvoiceInfo(invs);
+      const dupList = invs.filter((v) => info.keys.has(invKey(v)));
+      const bad = badRows(rows);
+      const top = [...rows].sort((a, b) => (Number(b.total_price) || 0) - (Number(a.total_price) || 0)).slice(0, 10);
+
+      let t = head + "\n\n";
+      t += `۱) فاکتورهای احتمالاً تکراری: ${dupList.length} فاکتور (اگه تکراری‌ها حذف بشن ${info.extra} کم می‌شه)\n`;
+      t += dupList.length
+        ? dupList.map((v) => `${jdate(v.date)} | ${v.supplier} | ${v.count} قلم | ${v.sum}`).join("\n")
+        : "هیچ موردی نیست";
+      t += `\n\n۲) ردیف‌هایی که تعداد × قیمت واحد با مبلغ کل نمی‌خونه: ${bad.length} ردیف\n`;
+      t += bad.length ? bad.map(line).join("\n") : "هیچ موردی نیست";
+      t += `\n\n۳) ۱۰ ردیف با بیشترین مبلغ:\n` + top.map(line).join("\n");
+      return t;
+    }
+
+    return head + "\n(تاریخ | کالا | تعداد | قیمت واحد | مبلغ کل)\n" + rows.map(line).join("\n");
   }
 
   function addBtn() {
@@ -476,8 +556,11 @@ window.DB = DB;
           "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
           "display:flex;flex-direction:column;gap:8px;direction:rtl;";
 
+        const selRow = document.createElement("div");
+        selRow.style.cssText = "display:flex;gap:8px;";
+
         const sel = document.createElement("select");
-        sel.style.cssText = "padding:12px;font-size:16px;";
+        sel.style.cssText = "flex:1;padding:12px;font-size:15px;";
         keys.forEach((k) => {
           const o = document.createElement("option");
           o.value = k;
@@ -485,15 +568,25 @@ window.DB = DB;
           sel.appendChild(o);
         });
 
+        const viewSel = document.createElement("select");
+        viewSel.style.cssText = "flex:1;padding:12px;font-size:15px;";
+        [["rows", "لیست ردیف‌ها"], ["invoices", "به تفکیک فاکتور"], ["suspects", "⚠️ موارد مشکوک"]].forEach(([v, label]) => {
+          const o = document.createElement("option");
+          o.value = v;
+          o.textContent = label;
+          viewSel.appendChild(o);
+        });
+        selRow.append(sel, viewSel);
+
         const summary = document.createElement("div");
         summary.style.cssText =
-          "background:#173B3F;color:#fff;border-radius:12px;padding:14px;" +
-          "font-size:16px;line-height:2;font-weight:600;";
+          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
+          "font-size:15px;line-height:1.9;font-weight:600;";
 
         const dupBox = document.createElement("div");
         dupBox.style.cssText =
-          "background:#fff7e6;border:1px solid #f0c36d;border-radius:12px;padding:12px;" +
-          "font-size:14px;line-height:1.9;max-height:26vh;overflow:auto;";
+          "background:#fff7e6;border:1px solid #f0c36d;border-radius:12px;padding:10px;" +
+          "font-size:13px;line-height:1.8;max-height:16vh;overflow:auto;";
 
         const ta = document.createElement("textarea");
         ta.readOnly = true;
@@ -503,11 +596,15 @@ window.DB = DB;
           const key = Number(sel.value);
           const list = groups.get(key);
           const st = stats(list);
+          const info = dupInvoiceInfo(invoiceGroups(list));
+          const bad = badRows(list);
           summary.innerHTML =
-            `${MONTHS[(key % 100) - 1]} ${fa(Math.floor(key / 100))}<br>` +
-            `📦 تعداد قلم: ${fa(st.count)}<br>` +
-            `🧾 تعداد فاکتور: ${fa(st.invoices)}<br>` +
-            `💰 جمع کل: ${fa(st.sum)} تومان`;
+            `${MONTHS[(key % 100) - 1]} ${Math.floor(key / 100)}<br>` +
+            `📦 تعداد قلم: ${fa(st.count)} &nbsp; 🧾 فاکتور: ${fa(st.invoices)}<br>` +
+            `💰 جمع کل: ${fa(st.sum)} تومان<br>` +
+            `⚠️ فاکتور احتمالاً تکراری: ${fa(info.groups)} مورد` +
+            (info.extra ? ` (${fa(info.extra)} تومان)` : "") +
+            `<br>⚠️ ردیف ناسازگار: ${fa(bad.length)}`;
 
           const dups = duplicates(list);
           const dupRows = dups.reduce((s, x) => s + x.count, 0);
@@ -516,13 +613,14 @@ window.DB = DB;
               dups.map((x) => `<div>${esc(x.name)} <b>× ${fa(x.count)}</b></div>`).join("")
             : `<b>🔁 اسم تکراری‌ای تو این ماه نیست</b>`;
 
-          ta.value = buildText(key, list);
+          ta.value = buildView(key, list, viewSel.value);
         };
         sel.onchange = show;
+        viewSel.onchange = show;
         show();
 
         const copy = document.createElement("button");
-        copy.textContent = "کپی این ماه";
+        copy.textContent = "کپی";
         copy.style.cssText = "padding:12px;font-size:16px;";
         copy.onclick = async () => {
           try {
@@ -539,7 +637,7 @@ window.DB = DB;
         close.style.cssText = "padding:12px;font-size:16px;";
         close.onclick = () => box.remove();
 
-        box.append(sel, summary, dupBox, ta, copy, close);
+        box.append(selRow, summary, dupBox, ta, copy, close);
         document.body.appendChild(box);
       } catch (e) {
         btn.textContent = "📅 گزارش ماه";

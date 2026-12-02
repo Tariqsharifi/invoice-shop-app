@@ -310,7 +310,18 @@ const DB = {
     if (prodErr) throw prodErr;
   },
 
-  /** حذف گروهی چند کالا با هم (برای حالت انتخاب چندتایی) */
+  /** حذف گروهی چند کالا با هم (برای حالت انتخاب چندتایی) — دسته‌ای تا آدرس درخواست زیاد طولانی نشود */
+  async deleteProducts(productIds) {
+    if (!productIds || !productIds.length) return;
+    const chunkSize = 100;
+    for (let i = 0; i < productIds.length; i += chunkSize) {
+      const chunk = productIds.slice(i, i + chunkSize);
+      const { error: purErr } = await client.from("purchases").delete().in("product_id", chunk);
+      if (purErr) throw purErr;
+      const { error: prodErr } = await client.from("products").delete().in("id", chunk);
+      if (prodErr) throw prodErr;
+    }
+  },
   async deleteProducts(productIds) {
     if (!productIds || !productIds.length) return;
     const { error: purErr } = await client.from("purchases").delete().in("product_id", productIds);

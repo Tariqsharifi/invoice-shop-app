@@ -161,7 +161,7 @@ document.addEventListener("click", (e) => {
 // ---------------------------------------------------------------------
 const CapturePage = {
   selectedFile: null,
-    pdfPages: [],
+  pdfPages: [],
   rows: [],
 
   init() {
@@ -185,7 +185,7 @@ const CapturePage = {
 
   reset() {
     this.selectedFile = null;
-        this.pdfPages = [];
+    this.pdfPages = [];
     this.rows = [];
     $("#invoice-preview-img").hidden = true;
     $("#photo-placeholder").hidden = false;
@@ -203,18 +203,18 @@ const CapturePage = {
     $("#total-check-badge").hidden = true;
   },
 
-    async onFileChosen(e) {
-        let file = e.target.files?.[0];
+  async onFileChosen(e) {
+    let file = e.target.files?.[0];
     if (!file) return;
-          this.pdfPages = [];
-          if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+    this.pdfPages = [];
+    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
       setLoading(true, "در حال تبدیل PDF…");
       try {
-              this.pdfPages = await PdfImport.toImageFiles(file, (i, n) => setLoading(true, `تبدیل صفحه ${i} از ${n}…`));
+        this.pdfPages = await PdfImport.toImageFiles(file, (i, n) => setLoading(true, `تبدیل صفحه ${i} از ${n}…`));
         file = this.pdfPages[0];
       } catch (err) {
         console.error(err);
-              showToast("PDF: " + (err?.message || err), "error");
+        showToast("PDF: " + (err?.message || err), "error");
         return;
       } finally {
         setLoading(false);
@@ -234,7 +234,7 @@ const CapturePage = {
     if (!this.selectedFile) return;
     setLoading(true, "در حال خواندن فاکتور…");
     try {
-          const result = await this.extractAll();
+      const result = await this.extractAll();
       this.rows = result.rows.length
         ? result.rows
         : [{ name: "", quantity: 1, unitPrice: 0, totalPrice: 0 }];
@@ -257,26 +257,26 @@ const CapturePage = {
     }
   },
 
-    async extractAll() {
+  async extractAll() {
     const pages = this.pdfPages.length > 1 ? this.pdfPages : [this.selectedFile];
     if (pages.length === 1) return OCR.extractInvoice(pages[0]);
     const merged = { supplierName: "", invoiceDate: "", rows: [] };
-          const counts = [];
+    const counts = [];
     for (let i = 0; i < pages.length; i++) {
-            if (i > 0) await new Promise((res) => setTimeout(res, 7000));
+      if (i > 0) await new Promise((res) => setTimeout(res, 7000));
       setLoading(true, `خواندن صفحه ${i + 1} از ${pages.length}…`);
-          let r = await OCR.extractInvoice(pages[i]);
+      let r = await OCR.extractInvoice(pages[i]);
       for (let t = 0; t < 2 && !r.rows.some((x) => x.name.trim()); t++) {
         setLoading(true, `تلاش دوباره صفحه ${i + 1}…`);
-            await new Promise((res) => setTimeout(res, 20000));
+        await new Promise((res) => setTimeout(res, 20000));
         r = await OCR.extractInvoice(pages[i]);
       }
-        counts.push((i + 1) + ": " + r.rows.filter((x) => x.name.trim()).length + (OCR.lastError ? " ❌ " + OCR.lastError : ""));
+      counts.push((i + 1) + ": " + r.rows.filter((x) => x.name.trim()).length + (OCR.lastError ? " ❌ " + OCR.lastError : ""));
       merged.rows.push(...r.rows.filter((x) => x.name.trim()));
       if (!merged.supplierName && r.supplierName) merged.supplierName = r.supplierName;
       if (!merged.invoiceDate && r.invoiceDate) merged.invoiceDate = r.invoiceDate;
     }
-        alert(counts.join("\n"));
+    alert(counts.join("\n"));
     return merged;
   },
 
@@ -305,6 +305,7 @@ const CapturePage = {
     this.rows.splice(index, 1);
     this.renderRows();
   },
+
   updateRow(index, field, value) {
     const row = this.rows[index];
     row[field] = field === "name" ? value : Number(value) || 0;
@@ -415,7 +416,7 @@ const CapturePage = {
 };
 
 // ---------------------------------------------------------------------
-// صفحه جستجوی کالا
+// صفحه جستجوی کالا (نام + تعداد)
 // ---------------------------------------------------------------------
 const SearchPage = {
   allProducts: [],
@@ -520,8 +521,9 @@ const SearchPage = {
     }
   },
 };
+
 // ---------------------------------------------------------------------
-// جزئیات یک کالا (مودال با سابقه قیمت)
+// جزئیات یک کالا (مودال با سابقه قیمت) — حذف تک‌خرید و انتقال به کالای دیگر
 // ---------------------------------------------------------------------
 const ProductDetail = {
   async open(product) {
@@ -692,3 +694,585 @@ const ProductDetail = {
     }
   },
 };
+
+// ---------------------------------------------------------------------
+// صفحه کالاهای ثبت‌شده — با حالت انتخاب چندتایی برای حذف گروهی
+// ---------------------------------------------------------------------
+const ProductsPage = {
+  all: [],
+  currentVisible: [],
+  selectionMode: false,
+  selectedIds: new Set(),
+
+  init() {
+    $("#products-filter-input").addEventListener("input", () => this.render());
+    $("#products-sort-select").addEventListener("change", () => this.render());
+    $("#btn-toggle-select-mode").addEventListener("click", () => this.toggleSelectionMode());
+    $("#btn-select-all-products").addEventListener("click", () => this.toggleSelectAll());
+    $("#btn-delete-selected-products").addEventListener("click", () => this.deleteSelected());
+  },
+
+  async onEnter() {
+    this.selectionMode = false;
+    this.selectedIds.clear();
+    $("#products-list").innerHTML = `<div class="empty-state">در حال بارگذاری…</div>`;
+    try {
+      this.all = await DB.getProductsWithLastPrice();
+      $("#products-filter-input").value = "";
+      this.render();
+    } catch (err) {
+      console.error(err);
+      $("#products-list").innerHTML = `<div class="empty-state">خطا در بارگذاری کالاها</div>`;
+    }
+  },
+
+  toggleSelectionMode() {
+    this.selectionMode = !this.selectionMode;
+    if (!this.selectionMode) this.selectedIds.clear();
+    this.render();
+  },
+
+  toggleSelectAll() {
+    const visibleIds = this.currentVisible.map((p) => p.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => this.selectedIds.has(id));
+    if (allSelected) {
+      visibleIds.forEach((id) => this.selectedIds.delete(id));
+    } else {
+      visibleIds.forEach((id) => this.selectedIds.add(id));
+    }
+    this.render();
+  },
+
+  async deleteSelected() {
+    const count = this.selectedIds.size;
+    if (!count) return;
+    if (!confirm(`مطمئنی می‌خوای ${count} کالای انتخاب‌شده و کل سابقه خریدشون حذف بشه؟`)) return;
+
+    setLoading(true, "در حال حذف…");
+    try {
+      await DB.deleteProducts([...this.selectedIds]);
+      showToast(`${count} کالا حذف شد`, "success");
+      this.selectionMode = false;
+      this.selectedIds.clear();
+      await this.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در حذف کالاها", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  render() {
+    const filterVal = $("#products-filter-input").value.trim();
+    const sortVal = $("#products-sort-select").value;
+    let list = this.all;
+
+    if (filterVal) {
+      list = SearchUtils.fuzzySearchProducts(filterVal, this.all, { minScore: 0.4, limit: 200 });
+    }
+
+    list = [...list].sort((a, b) => {
+      if (sortVal === "name") return a.name.localeCompare(b.name, "fa");
+      if (sortVal === "price") return (b.lastPrice ?? 0) - (a.lastPrice ?? 0);
+      if (sortVal === "date") return new Date(b.lastDate ?? 0) - new Date(a.lastDate ?? 0);
+      return 0;
+    });
+
+    this.currentVisible = list;
+
+    const toggleBtn = $("#btn-toggle-select-mode");
+    toggleBtn.textContent = this.selectionMode ? "✕ لغو انتخاب" : "✔️ انتخاب";
+
+    const bar = $("#products-selection-bar");
+    bar.hidden = !this.selectionMode;
+    $("#selected-products-count").textContent = this.selectedIds.size;
+
+    const visibleIds = list.map((p) => p.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => this.selectedIds.has(id));
+    $("#btn-select-all-products").textContent = allSelected ? "لغو انتخاب همه" : "انتخاب همه";
+
+    const box = $("#products-list");
+    if (!list.length) {
+      box.innerHTML = `<div class="empty-state">هنوز کالایی ثبت نشده</div>`;
+      return;
+    }
+
+    box.innerHTML = list.map((p) => {
+      const selected = this.selectedIds.has(p.id);
+      return `
+      <div class="result-card ${this.selectionMode ? "result-card-selectable" : ""} ${selected ? "result-card-selected" : ""}" data-product-id="${p.id}">
+        ${this.selectionMode ? `<span class="select-checkbox ${selected ? "checked" : ""}"></span>` : ""}
+        <div class="result-card-body">
+          <div class="result-card-title">${escapeHtml(p.name)}</div>
+          <div class="result-card-meta">
+            <span>${p.lastDate ? "آخرین خرید: " + formatDateFa(p.lastDate) : "بدون سابقه خرید"}</span>
+            ${p.lastPrice != null ? `<span class="price-pill">${formatToman(p.lastPrice)}</span>` : ""}
+          </div>
+        </div>
+      </div>
+    `;
+    }).join("");
+
+    $$(".result-card", box).forEach((card) => {
+      card.addEventListener("click", () => {
+        const id = card.dataset.productId;
+        if (this.selectionMode) {
+          if (this.selectedIds.has(id)) this.selectedIds.delete(id);
+          else this.selectedIds.add(id);
+          this.render();
+          return;
+        }
+        const product = list.find((p) => p.id === id);
+        if (product) ProductDetail.open(product);
+      });
+    });
+  },
+};
+
+// ---------------------------------------------------------------------
+// صفحه فاکتورهای قبلی
+// ---------------------------------------------------------------------
+const InvoicesPage = {
+  async onEnter() {
+    const box = $("#invoices-list");
+    box.innerHTML = `<div class="empty-state">در حال بارگذاری…</div>`;
+    try {
+      const invoices = await DB.getAllInvoices();
+      if (!invoices.length) {
+        box.innerHTML = `<div class="empty-state">هنوز فاکتوری ثبت نشده</div>`;
+        return;
+      }
+      box.innerHTML = invoices.map((inv) => `
+        <div class="invoice-card" data-invoice-id="${inv.id}">
+          <button class="icon-btn icon-btn-danger invoice-card-delete" data-delete-invoice="${inv.id}" type="button" aria-label="حذف فاکتور">🗑</button>
+          <div class="invoice-card-thumb-wrap" data-thumb="${inv.id}"></div>
+          <div class="invoice-card-info">
+            <div class="i-date">${formatDateFa(inv.invoice_date)}</div>
+            <div class="i-supplier">${inv.supplier_name ? escapeHtml(inv.supplier_name) : "بدون نام فروشنده"}</div>
+            <div class="i-meta">
+              <span>${inv.items_count ?? 0} قلم کالا</span>
+              <span class="i-total">${formatToman(inv.total_amount)}</span>
+            </div>
+          </div>
+        </div>
+      `).join("");
+
+      $$(".invoice-card", box).forEach((card) => {
+        card.addEventListener("click", () => InvoiceDetail.open(card.dataset.invoiceId));
+      });
+
+      $$("[data-delete-invoice]", box).forEach((btn) => {
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const invoiceId = btn.dataset.deleteInvoice;
+          if (!confirm("مطمئنی می‌خوای این فاکتور حذف بشه؟ این کار قابل بازگشت نیست.")) return;
+          setLoading(true, "در حال حذف…");
+          try {
+            await DB.deleteInvoice(invoiceId);
+            showToast("فاکتور حذف شد", "success");
+            InvoicesPage.onEnter();
+          } catch (err) {
+            console.error(err);
+            showToast("خطا در حذف فاکتور", "error");
+          } finally {
+            setLoading(false);
+          }
+        });
+      });
+
+      for (const inv of invoices) {
+        if (!inv.image_path) continue;
+        DB.getInvoiceImageUrl(inv.image_path).then((url) => {
+          if (!url) return;
+          const wrap = box.querySelector(`[data-thumb="${inv.id}"]`);
+          if (wrap) wrap.innerHTML = `<img class="invoice-card-thumb" src="${url}" alt="" />`;
+        });
+      }
+    } catch (err) {
+      console.error(err);
+      box.innerHTML = `<div class="empty-state">خطا در بارگذاری فاکتورها</div>`;
+    }
+  },
+};
+
+// ---------------------------------------------------------------------
+// جزئیات یک فاکتور — با امکان ویرایش/حذف تک‌تک اقلام داخلش
+// و ویرایش نام فروشنده
+// ---------------------------------------------------------------------
+const InvoiceDetail = {
+  currentItems: [],
+
+  async open(invoiceId) {
+    const modal = $("#invoice-detail-modal");
+    const body = $("#invoice-detail-body");
+    body.innerHTML = `<p class="hint">در حال بارگذاری…</p>`;
+    modal.hidden = false;
+
+    try {
+      const { invoice, items } = await DB.getInvoiceWithItems(invoiceId);
+      this.currentItems = items;
+
+      let imgHtml = "";
+      if (invoice.image_path) {
+        const url = await DB.getInvoiceImageUrl(invoice.image_path);
+        if (url) imgHtml = `<img class="modal-img" src="${url}" alt="عکس فاکتور" />`;
+      }
+
+      body.innerHTML = `
+        ${imgHtml}
+        <h2>${formatDateFa(invoice.invoice_date)}</h2>
+        <p class="hint" id="invoice-supplier-line">
+          <span id="invoice-supplier-text">${invoice.supplier_name ? escapeHtml(invoice.supplier_name) : "بدون نام فروشنده"}</span>
+          <button class="icon-btn" id="btn-edit-supplier" type="button" aria-label="ویرایش نام فروشنده">✏️</button>
+        </p>
+        <div class="history-list" id="invoice-items-list">
+          ${items.length ? items.map((it) => this.renderItemRow(it)).join("") : `<div class="empty-state">دیگه قلمی تو این فاکتور نیست</div>`}
+        </div>
+        <div class="total-bar">
+          <span>جمع کل فاکتور</span>
+          <strong>${formatToman(invoice.total_amount)}</strong>
+        </div>
+        <button class="btn btn-danger btn-full" id="btn-delete-invoice" style="margin-top:14px;">🗑 حذف کل فاکتور</button>
+      `;
+
+      this.attachItemHandlers(invoiceId);
+
+      $("#btn-edit-supplier").addEventListener("click", () => {
+        this.editSupplier(invoiceId, invoice.supplier_name || "");
+      });
+
+      $("#btn-delete-invoice").addEventListener("click", async () => {
+        if (!confirm("مطمئنی می‌خوای این فاکتور حذف بشه؟ این کار قابل بازگشت نیست.")) return;
+        setLoading(true, "در حال حذف…");
+        try {
+          await DB.deleteInvoice(invoiceId);
+          $("#invoice-detail-modal").hidden = true;
+          showToast("فاکتور حذف شد", "success");
+          InvoicesPage.onEnter();
+        } catch (err) {
+          console.error(err);
+          showToast("خطا در حذف فاکتور", "error");
+        } finally {
+          setLoading(false);
+        }
+      });
+    } catch (err) {
+      console.error(err);
+      body.innerHTML = `<div class="empty-state">خطا در بارگذاری فاکتور</div>`;
+    }
+  },
+
+  renderItemRow(it) {
+    return `
+      <div class="history-row" data-purchase-id="${it.id}" data-product-id="${it.product_id ?? it.products?.id ?? ""}">
+        <span class="hr-name">${escapeHtml(it.products?.name ?? "—")} × ${it.quantity}</span>
+        <span class="h-price">${formatToman(it.total_price)}</span>
+        <span class="hr-actions">
+          <button class="icon-btn" data-edit-item="${it.id}" type="button" aria-label="ویرایش">✏️</button>
+          <button class="icon-btn icon-btn-danger" data-delete-item="${it.id}" type="button" aria-label="حذف">🗑</button>
+        </span>
+      </div>`;
+  },
+
+  attachItemHandlers(invoiceId) {
+    const list = $("#invoice-items-list");
+    if (!list) return;
+    $$('[data-edit-item]', list).forEach((btn) => {
+      btn.addEventListener("click", () => this.openEditItem(btn.dataset.editItem, invoiceId));
+    });
+    $$('[data-delete-item]', list).forEach((btn) => {
+      btn.addEventListener("click", () => this.deleteItem(btn.dataset.deleteItem, invoiceId));
+    });
+  },
+
+  openEditItem(purchaseId, invoiceId) {
+    const row = document.querySelector(`.history-row[data-purchase-id="${purchaseId}"]`);
+    const item = this.currentItems.find((i) => String(i.id) === String(purchaseId));
+    if (!row || !item) return;
+
+    row.innerHTML = `
+      <div class="item-edit-form">
+        <div class="item-edit-field">
+          <label>نام کالا</label>
+          <input type="text" class="edit-name" value="${escapeHtml(item.products?.name ?? "")}" />
+        </div>
+        <div class="item-edit-field">
+          <label>تعداد</label>
+          <input type="number" inputmode="decimal" class="edit-qty" value="${item.quantity}" />
+        </div>
+        <div class="item-edit-field">
+          <label>قیمت واحد</label>
+          <input type="number" inputmode="decimal" class="edit-price" value="${item.unit_price}" />
+        </div>
+        <div class="item-edit-btns">
+          <button class="btn btn-primary edit-save" type="button">ذخیره</button>
+          <button class="btn btn-secondary edit-cancel" type="button">انصراف</button>
+        </div>
+      </div>`;
+
+    row.querySelector(".edit-save").addEventListener("click", () => this.saveItem(purchaseId, invoiceId));
+    row.querySelector(".edit-cancel").addEventListener("click", () => this.open(invoiceId));
+  },
+
+  async saveItem(purchaseId, invoiceId) {
+    const row = document.querySelector(`.history-row[data-purchase-id="${purchaseId}"]`);
+    if (!row) return;
+    const name = row.querySelector(".edit-name").value.trim();
+    const qty = row.querySelector(".edit-qty").value;
+    const price = row.querySelector(".edit-price").value;
+
+    if (!name) {
+      showToast("نام کالا نمی‌تونه خالی باشه", "error");
+      return;
+    }
+
+    setLoading(true, "در حال ذخیره…");
+    try {
+      await DB.setPurchaseItemProductName(purchaseId, name);
+      await DB.updatePurchaseItem(purchaseId, invoiceId, { quantity: qty, unitPrice: price });
+      showToast("ویرایش شد ✅", "success");
+      await this.open(invoiceId);
+      InvoicesPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  async deleteItem(purchaseId, invoiceId) {
+    if (!confirm("این قلم از فاکتور حذف بشه؟")) return;
+    setLoading(true, "در حال حذف…");
+    try {
+      await DB.deletePurchaseItem(purchaseId, invoiceId);
+      showToast("قلم حذف شد", "success");
+      await this.open(invoiceId);
+      InvoicesPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در حذف", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  editSupplier(invoiceId, currentName) {
+    const line = $("#invoice-supplier-line");
+    if (!line) return;
+    line.innerHTML = `
+      <span class="supplier-edit-form">
+        <input type="text" id="edit-supplier-input" value="${escapeHtml(currentName)}" placeholder="نام فروشنده" />
+        <button class="btn btn-primary" id="btn-save-supplier" type="button">ذخیره</button>
+        <button class="btn btn-secondary" id="btn-cancel-supplier" type="button">انصراف</button>
+      </span>
+    `;
+    $("#btn-save-supplier").addEventListener("click", () => this.saveSupplier(invoiceId));
+    $("#btn-cancel-supplier").addEventListener("click", () => this.open(invoiceId));
+    $("#edit-supplier-input").focus();
+  },
+
+  async saveSupplier(invoiceId) {
+    const input = $("#edit-supplier-input");
+    if (!input) return;
+    const name = input.value.trim();
+
+    setLoading(true, "در حال ذخیره…");
+    try {
+      await DB.updateInvoiceSupplier(invoiceId, name);
+      showToast("نام فروشنده ویرایش شد ✅", "success");
+      await this.open(invoiceId);
+      InvoicesPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+};
+
+// ---------------------------------------------------------------------
+// ویرایش کالا از صفحه جستجو: نام + تعداد و قیمت هر خرید
+// ---------------------------------------------------------------------
+const ProductEditor = {
+  product: null,
+  history: [],
+
+  async open(product) {
+    this.product = product;
+    $("#product-detail-body").innerHTML = `<p class="hint">در حال بارگذاری…</p>`;
+    $("#product-detail-modal").hidden = false;
+    try {
+      this.history = await DB.getProductHistory(product.id);
+      this.render();
+    } catch (err) {
+      console.error(err);
+      $("#product-detail-body").innerHTML = `<div class="empty-state">خطا در بارگذاری اطلاعات</div>`;
+    }
+  },
+
+  rowHtml(h) {
+    return `
+      <div class="history-row" data-pid="${h.id}">
+        <span class="hr-name">${formatDateFa(h.purchase_date)}${h.supplier_name ? " · " + escapeHtml(h.supplier_name) : ""}<br>${h.quantity} × ${formatToman(h.unit_price)}</span>
+        <span class="h-price">${formatToman(h.total_price)}</span>
+        <span class="hr-actions">
+          <button class="icon-btn" data-pe-edit="${h.id}" type="button">✏️</button>
+          <button class="icon-btn icon-btn-danger" data-pe-del="${h.id}" type="button">🗑</button>
+        </span>
+      </div>`;
+  },
+
+  render() {
+    $("#product-detail-body").innerHTML = `
+      <h2>✏️ ویرایش کالا</h2>
+      <div class="item-edit-field">
+        <label>نام کالا</label>
+        <input type="text" id="pe-name" value="${escapeHtml(this.product.name)}" />
+      </div>
+      <button class="btn btn-primary btn-full" id="pe-save-name" type="button" style="margin-top:8px;">ذخیره نام</button>
+      <p class="hint" style="margin-top:14px;">سابقه خرید (برای تغییر تعداد یا قیمت روی ✏️ بزن):</p>
+      <div class="history-list" id="pe-history">
+        ${this.history.length
+          ? this.history.map((h) => this.rowHtml(h)).join("")
+          : `<div class="empty-state">هنوز خریدی ثبت نشده</div>`}
+      </div>`;
+    $("#pe-save-name").addEventListener("click", () => this.saveName());
+    const list = $("#pe-history");
+    $$("[data-pe-edit]", list).forEach((b) =>
+      b.addEventListener("click", () => this.editRow(b.dataset.peEdit)));
+    $$("[data-pe-del]", list).forEach((b) =>
+      b.addEventListener("click", () => this.deleteRow(b.dataset.peDel)));
+  },
+
+  editRow(id) {
+    const h = this.history.find((x) => String(x.id) === String(id));
+    const row = document.querySelector(`#pe-history .history-row[data-pid="${id}"]`);
+    if (!h || !row) return;
+    row.innerHTML = `
+      <div class="item-edit-form">
+        <div class="item-edit-field">
+          <label>تعداد</label>
+          <input type="number" inputmode="decimal" class="pe-qty" value="${h.quantity}" />
+        </div>
+        <div class="item-edit-field">
+          <label>قیمت واحد</label>
+          <input type="number" inputmode="decimal" class="pe-price" value="${h.unit_price}" />
+        </div>
+        <div class="item-edit-btns">
+          <button class="btn btn-primary pe-save" type="button">ذخیره</button>
+          <button class="btn btn-secondary pe-cancel" type="button">انصراف</button>
+        </div>
+      </div>`;
+    row.querySelector(".pe-save").addEventListener("click", () => this.saveRow(h, row));
+    row.querySelector(".pe-cancel").addEventListener("click", () => this.render());
+  },
+
+  async saveRow(h, row) {
+    const quantity = row.querySelector(".pe-qty").value;
+    const unitPrice = row.querySelector(".pe-price").value;
+    setLoading(true, "در حال ذخیره…");
+    try {
+      await DB.updatePurchaseItem(h.id, h.invoice_id, { quantity, unitPrice });
+      this.history = await DB.getProductHistory(this.product.id);
+      this.render();
+      showToast("ویرایش شد ✅", "success");
+      SearchPage.runSearch();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  async deleteRow(id) {
+    const h = this.history.find((x) => String(x.id) === String(id));
+    if (!h) return;
+    if (!confirm("این خرید حذف بشه؟")) return;
+    setLoading(true, "در حال حذف…");
+    try {
+      await DB.deletePurchaseItem(h.id, h.invoice_id);
+      this.history = await DB.getProductHistory(this.product.id);
+      this.render();
+      showToast("حذف شد", "success");
+      SearchPage.runSearch();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در حذف", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+
+  async saveName() {
+    const name = $("#pe-name").value.trim().replace(/\s+/g, " ");
+    if (!name) {
+      showToast("نام کالا نمی‌تونه خالی باشه", "error");
+      return;
+    }
+    if (name === this.product.name) return;
+
+    const norm = SearchUtils.normalizePersian(name);
+    const dup = SearchPage.allProducts.find(
+      (x) => x.id !== this.product.id && x.normalized_name === norm
+    );
+    if (dup && !confirm(
+      "کالایی با همین نام هست:\n" + dup.name +
+      "\n\nادغام بشن؟ همه خریدهای این کالا به اون منتقل میشه."
+    )) return;
+
+    setLoading(true, "در حال ذخیره…");
+    try {
+      if (dup) {
+        const c = window.DB_CLIENT;
+        const r1 = await c.from("purchases").update({ product_id: dup.id }).eq("product_id", this.product.id);
+        if (r1.error) throw r1.error;
+        const r2 = await c.from("products").delete().eq("id", this.product.id);
+        if (r2.error) throw r2.error;
+        $("#product-detail-modal").hidden = true;
+        showToast("ادغام شد ✅", "success");
+      } else {
+        await DB.updateProductName(this.product.id, name);
+        this.product.name = name;
+        showToast("نام ویرایش شد ✅", "success");
+      }
+      SearchPage.loaded = false;
+      await SearchPage.preload();
+      SearchPage.runSearch();
+      if (Router.current === "products") ProductsPage.onEnter();
+    } catch (err) {
+      console.error(err);
+      showToast("خطا در ذخیره", "error");
+    } finally {
+      setLoading(false);
+    }
+  },
+};
+
+// ---------------------------------------------------------------------
+// راه‌اندازی
+// ---------------------------------------------------------------------
+function initModals() {
+  $("#btn-close-invoice-modal").addEventListener("click", () => { $("#invoice-detail-modal").hidden = true; });
+  $("#btn-close-product-modal").addEventListener("click", () => { $("#product-detail-modal").hidden = true; });
+  $("#invoice-detail-modal").addEventListener("click", (e) => { if (e.target.id === "invoice-detail-modal") e.target.hidden = true; });
+  $("#product-detail-modal").addEventListener("click", (e) => { if (e.target.id === "product-detail-modal") e.target.hidden = true; });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  CapturePage.init();
+  SearchPage.init();
+  ProductsPage.init();
+  PhotoZoom.init();
+  initModals();
+  Router.go("home");
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("service-worker.js").catch((err) => {
+      console.warn("Service worker registration failed:", err);
+    });
+  }
+});

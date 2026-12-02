@@ -900,3 +900,210 @@ window.DB = DB;
   setTimeout(scan, 500);
   new MutationObserver(scan).observe(document.body, { childList: true });
 })();
+// ===== ابزار موقت ۴: قیمت‌های قاطی‌شده و ردیف‌های تکراری (بعد از استفاده پاکش کن) =====
+(function () {
+  const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
+  const pad = (n) => String(n).padStart(2, "0");
+  const fa = (n) => Number(n).toLocaleString("fa-IR");
+  const num = (v) => Number(v) || 0;
+  const nm = (r) => r.products?.name ?? "—";
+
+  function jalaliParts(isoDate) {
+    const d = new Date(isoDate + "T12:00:00");
+    const parts = new Intl.DateTimeFormat("en-US-u-ca-persian", {
+      year: "numeric", month: "numeric", day: "numeric",
+    }).formatToParts(d);
+    const get = (t) => Number(parts.find((p) => p.type === t).value);
+    return { y: get("year"), m: get("month"), d: get("day") };
+  }
+  const jdate = (iso) => {
+    const j = jalaliParts(iso);
+    return `${j.y}/${pad(j.m)}/${pad(j.d)}`;
+  };
+
+  async function loadAll() {
+    const all = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await window.DB_CLIENT
+        .from("purchases")
+        .select("id, invoice_id, product_id, quantity, unit_price, total_price, purchase_date, products(name)")
+        .order("purchase_date", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw error;
+      all.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+    return all;
+  }
+
+  function analyze(rows) {
+    // الف) یک کالا با چند قیمت مختلف
+    const byProduct = new Map();
+    for (const r of rows) {
+      if (!byProduct.has(r.product_id)) byProduct.set(r.product_id, []);
+      byProduct.get(r.product_id).push(r);
+    }
+    const mixed = [];
+    for (const list of byProduct.values()) {
+      const prices = list.map((r) => num(r.unit_price)).filter((p) => p > 0);
+      if (!prices.length) continue;
+      if (Math.max(...prices) / Math.min(...prices) > 1.02) mixed.push(list);
+    }
+    mixed.sort((a, b) => nm(a[0]).localeCompare(nm(b[0]), "fa"));
+
+    // ب) ردیف کاملاً تکراری (همان کالا، تاریخ، تعداد و قیمت)
+    const exact = new Map();
+    for (const r of rows) {
+      const k = `${r.product_id}|${r.purchase_date}|${num(r.quantity)}|${num(r.unit_price)}`;
+      if (!exact.has(k)) exact.set(k, []);
+      exact.get(k).push(r);
+    }
+    const dups = [...exact.values()].filter((g) => g.length > 1);
+    const dupExtra = dups.reduce((s, g) => s + num(g[0].total_price) * (g.length - 1), 0);
+    const dupRows = dups.reduce((s, g) => s + g.length - 1, 0);
+
+    // ج) تعداد و قیمت یکسان زیر چند کالای مختلف (احتمال اسم اشتباه)
+    const same = new Map();
+    for (const r of rows) {
+      if (num(r.quantity) * num(r.unit_price) < 300000) continue;
+      const k = `${num(r.quantity)}|${num(r.unit_price)}`;
+      if (!same.has(k)) same.set(k, []);
+      same.get(k).push(r);
+    }
+    const cross = [...same.values()].filter((g) => new Set(g.map((r) => r.product_id)).size > 1);
+
+    return { mixed, dups, dupExtra, dupRows, cross };
+  }
+
+  function buildText(view, a) {
+    if (view === "mixed") {
+      if (!a.mixed.length) return "موردی نیست";
+      return a.mixed.map((list) =>
+        `■ ${nm(list[0])}\n` +
+        [...list].sort((x, y) => x.purchase_date.localeCompare(y.purchase_date))
+          .map((r) => `${jdate(r.purchase_date)} | ${r.quantity} × ${r.unit_price}`).join("\n")
+      ).join("\n\n");
+    }
+    if (view === "dups") {
+      if (!a.dups.length) return "موردی نیست";
+      return a.dups
+        .sort((x, y) => nm(x[0]).localeCompare(nm(y[0]), "fa"))
+        .map((g) => `${nm(g[0])} | ${jdate(g[0].purchase_date)} | ${g[0].quantity} × ${g[0].unit_price} | ${g.length} بار`)
+        .join("\n");
+    }
+    if (!a.cross.length) return "موردی نیست";
+    return a.cross.map((g) => {
+      const lines = [...new Set(g.map((r) => `${nm(r)} | ${jdate(r.purchase_date)}`))];
+      return `■ ${g[0].quantity} × ${g[0].unit_price}\n` + lines.join("\n");
+    }).join("\n\n");
+  }
+
+  function addBtn() {
+    const btn = document.createElement("button");
+    btn.textContent = "🔍 قیمت‌های قاطی";
+    btn.style.cssText =
+      "position:fixed;bottom:230px;left:12px;z-index:99999;padding:10px 14px;" +
+      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+
+    btn.onclick = async () => {
+      try {
+        btn.textContent = "...";
+        const rows = await loadAll();
+        btn.textContent = "🔍 قیمت‌های قاطی";
+
+        const groups = new Map();
+        for (const r of rows) {
+          if (!r.purchase_date) continue;
+          const j = jalaliParts(r.purchase_date);
+          const key = j.y * 100 + j.m;
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(r);
+        }
+        const keys = [...groups.keys()].sort((a, b) => b - a);
+        if (!keys.length) { alert("خریدی ثبت نشده"); return; }
+
+        const box = document.createElement("div");
+        box.style.cssText =
+          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+          "display:flex;flex-direction:column;gap:8px;direction:rtl;";
+
+        const selRow = document.createElement("div");
+        selRow.style.cssText = "display:flex;gap:8px;";
+
+        const sel = document.createElement("select");
+        sel.style.cssText = "flex:1;padding:12px;font-size:15px;";
+        keys.forEach((k) => {
+          const o = document.createElement("option");
+          o.value = k;
+          o.textContent = `${MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)}`;
+          sel.appendChild(o);
+        });
+
+        const viewSel = document.createElement("select");
+        viewSel.style.cssText = "flex:1;padding:12px;font-size:15px;";
+        [["mixed", "یک کالا با چند قیمت"], ["dups", "ردیف کاملاً تکراری"], ["cross", "قیمت و تعداد یکسان زیر کالاهای مختلف"]]
+          .forEach(([v, label]) => {
+            const o = document.createElement("option");
+            o.value = v;
+            o.textContent = label;
+            viewSel.appendChild(o);
+          });
+        selRow.append(sel, viewSel);
+
+        const summary = document.createElement("div");
+        summary.style.cssText =
+          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
+          "font-size:14px;line-height:1.9;font-weight:600;";
+
+        const ta = document.createElement("textarea");
+        ta.readOnly = true;
+        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
+
+        const show = () => {
+          const list = groups.get(Number(sel.value));
+          const a = analyze(list);
+          summary.innerHTML =
+            `کل ردیف‌های این ماه: ${fa(list.length)}<br>` +
+            `🔸 کالای با چند قیمت: ${fa(a.mixed.length)}<br>` +
+            `🔁 ردیف تکراری: ${fa(a.dupRows)} ردیف (${fa(a.dupExtra)} تومان اضافه)<br>` +
+            `❓ گروه قیمت یکسان زیر چند اسم: ${fa(a.cross.length)}`;
+          ta.value = buildText(viewSel.value, a);
+        };
+        sel.onchange = show;
+        viewSel.onchange = show;
+        show();
+
+        const copy = document.createElement("button");
+        copy.textContent = "کپی";
+        copy.style.cssText = "padding:12px;font-size:16px;";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(ta.value);
+          } catch (e) {
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            document.execCommand("copy");
+          }
+          copy.textContent = "✅ کپی شد";
+        };
+        const close = document.createElement("button");
+        close.textContent = "بستن";
+        close.style.cssText = "padding:12px;font-size:16px;";
+        close.onclick = () => box.remove();
+
+        box.append(selRow, summary, ta, copy, close);
+        document.body.appendChild(box);
+      } catch (e) {
+        btn.textContent = "🔍 قیمت‌های قاطی";
+        alert("خطا: " + e.message);
+      }
+    };
+    document.body.appendChild(btn);
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addBtn);
+  } else {
+    addBtn();
+  }
+})();

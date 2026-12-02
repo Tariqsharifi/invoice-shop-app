@@ -591,7 +591,14 @@ const ProductDetail = {
       body.innerHTML = `<div class="empty-state">خطا در بارگذاری اطلاعات</div>`;
     }
   },
-
+  openInvoice(invoiceId) {
+    if (!invoiceId) {
+      showToast("این خرید به فاکتوری وصل نیست", "error");
+      return;
+    }
+    $("#product-detail-modal").hidden = true;
+    InvoiceDetail.open(invoiceId);
+  },
   async deleteRow(product, history, id) {
     const h = history.find((x) => String(x.id) === String(id));
     if (!h) return;

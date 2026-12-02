@@ -560,7 +560,9 @@ const ProductDetail = {
           </div>` : ""}
         <button class="btn btn-danger btn-full" id="btn-delete-product" style="margin-top:14px;">🗑 حذف کل کالا با همه خریدهاش</button>
       `;
-
+      $$("[data-pd-inv]", body).forEach((btn) => {
+        btn.addEventListener("click", () => this.openInvoice(btn.dataset.pdInv));
+      });
       $$("[data-pd-del]", body).forEach((btn) => {
         btn.addEventListener("click", () => this.deleteRow(product, history, btn.dataset.pdDel));
       });

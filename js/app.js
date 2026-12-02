@@ -552,6 +552,7 @@ const ProductDetail = {
                 <span class="hr-name">${formatDateFa(h.purchase_date)}${h.supplier_name ? " · " + escapeHtml(h.supplier_name) : ""}<br>${h.quantity} × ${formatToman(h.unit_price)}</span>
                 <span class="h-price">${formatToman(h.total_price)}</span>
                 <span class="hr-actions">
+                ${h.invoice_id ? `<button class="icon-btn" data-pd-inv="${h.invoice_id}" type="button" aria-label="دیدن فاکتور">🧾</button>` : ""}
                   <button class="icon-btn" data-pd-move="${h.id}" type="button" aria-label="انتقال به کالای دیگر">🔀</button>
                   <button class="icon-btn icon-btn-danger" data-pd-del="${h.id}" type="button" aria-label="حذف این خرید">🗑</button>
                 </span>

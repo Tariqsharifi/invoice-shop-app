@@ -771,12 +771,120 @@ window.DB = DB;
     });
   }
 
+  // ---------- ابزار ۵: حذف یک ماه ----------
+  function downloadJson(filename, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
+  async function deleteIn(table, col, ids) {
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error } = await window.DB_CLIENT.from(table).delete().in(col, ids.slice(i, i + 100));
+      if (error) throw error;
+    }
+  }
+
+  async function toolDeleteMonth() {
+    const rows = await loadPurchases();
+    const invoices = await DB.getAllInvoices();
+    const keySet = new Set();
+    rows.forEach((r) => r.purchase_date && keySet.add(monthKey(r.purchase_date)));
+    invoices.forEach((v) => v.invoice_date && keySet.add(monthKey(v.invoice_date)));
+    const keys = [...keySet].sort((a, b) => b - a);
+    if (!keys.length) { alert("چیزی ثبت نشده"); return; }
+
+    const pick = () => {
+      const k = Number(sel.value);
+      return {
+        k,
+        rs: rows.filter((r) => r.purchase_date && monthKey(r.purchase_date) === k),
+        iv: invoices.filter((v) => v.invoice_date && monthKey(v.invoice_date) === k),
+      };
+    };
+
+    const box = document.createElement("div");
+    box.style.cssText =
+      "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+      "display:flex;flex-direction:column;gap:10px;direction:rtl;";
+
+    const sel = document.createElement("select");
+    sel.style.cssText = "padding:12px;font-size:15px;";
+    keys.forEach((k) => {
+      const o = document.createElement("option");
+      o.value = k;
+      o.textContent = monthLabel(k);
+      sel.appendChild(o);
+    });
+
+    const info = document.createElement("div");
+    info.style.cssText =
+      "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
+      "font-size:14px;line-height:1.9;font-weight:600;";
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.style.cssText = "padding:14px;font-size:16px;background:#c0392b;color:#fff;border:0;border-radius:10px;";
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "بستن";
+    close.style.cssText = "padding:12px;font-size:16px;";
+    close.onclick = () => box.remove();
+
+    const show = () => {
+      const { k, rs, iv } = pick();
+      info.innerHTML =
+        `${monthLabel(k)}<br>🧾 فاکتور: ${fa(iv.length)} &nbsp; 📦 قلم: ${fa(rs.length)}<br>` +
+        `💰 جمع: ${fa(sumOf(rs))} تومان`;
+      del.textContent = `🗑 حذف کامل ${monthLabel(k)}`;
+    };
+    sel.onchange = show;
+
+    del.onclick = async () => {
+      const { k, rs, iv } = pick();
+      if (!rs.length && !iv.length) return;
+      if (!confirm(
+        `${fa(iv.length)} فاکتور و ${fa(rs.length)} قلم از ${monthLabel(k)} برای همیشه پاک می‌شود.\n` +
+        `اول یک فایل پشتیبان دانلود می‌شود. ادامه؟`
+      )) return;
+      del.disabled = true;
+      del.textContent = "در حال حذف…";
+      try {
+        downloadJson(`backup-${k}.json`, { month: monthLabel(k), invoices: iv, purchases: rs });
+        await new Promise((r) => setTimeout(r, 1500));
+        const ivIds = iv.map((v) => v.id);
+        await deleteIn("purchases", "id", rs.map((r) => r.id));
+        await deleteIn("purchases", "invoice_id", ivIds);
+        await deleteIn("invoices", "id", ivIds);
+        alert("✅ حذف شد");
+        box.remove();
+        location.reload();
+      } catch (e) {
+        alert("خطا: " + (e?.message || e));
+        del.disabled = false;
+        show();
+      }
+    };
+
+    box.append(sel, info, del, close);
+    document.body.appendChild(box);
+    show();
+  }
+
   // ---------- منوی شناور ⚙️ ----------
   const TOOLS = [
     ["📋 لیست کالاها", toolProductList],
     ["📅 گزارش ماه", toolMonthly],
     ["💲 قیمت‌های یکسان", toolSamePrices],
     ["🔍 قیمت‌های قاطی", toolMixed],
+    ["🗑 حذف ماه", toolDeleteMonth],
   ];
 
   async function runTool(fn) {

@@ -321,76 +321,22 @@ const DB = {
 };
 window.DB = DB;
 
-// ===== ابزار موقت ۱: کپی لیست کالاها (بعد از اصلاح اسم‌ها پاکش کن) =====
-(function () {
-  function addBtn() {
-    const btn = document.createElement("button");
-    btn.textContent = "📋 لیست کالاها";
-    btn.style.cssText =
-      "position:fixed;bottom:80px;left:12px;z-index:99999;padding:10px 14px;" +
-      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
-
-    btn.onclick = async () => {
-      try {
-        btn.textContent = "...";
-        const products = await DB.getAllProducts();
-        const text = products
-          .map((p) => {
-            const sid = String(p.id);
-            return (sid.length > 8 ? sid.slice(0, 8) : sid) + " | " + p.name;
-          })
-          .join("\n");
-        btn.textContent = "📋 لیست کالاها";
-
-        const box = document.createElement("div");
-        box.style.cssText =
-          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
-          "display:flex;flex-direction:column;gap:8px;";
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.readOnly = true;
-        ta.style.cssText = "flex:1;font-size:13px;direction:ltr;";
-        const copy = document.createElement("button");
-        copy.textContent = "کپی همه (" + products.length + " کالا)";
-        copy.style.cssText = "padding:12px;font-size:16px;";
-        copy.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(text);
-          } catch (e) {
-            ta.select();
-            ta.setSelectionRange(0, text.length);
-            document.execCommand("copy");
-          }
-          copy.textContent = "✅ کپی شد";
-        };
-        const close = document.createElement("button");
-        close.textContent = "بستن";
-        close.style.cssText = "padding:12px;font-size:16px;";
-        close.onclick = () => box.remove();
-        box.append(ta, copy, close);
-        document.body.appendChild(box);
-      } catch (e) {
-        btn.textContent = "📋 لیست کالاها";
-        alert("خطا: " + e.message);
-      }
-    };
-    document.body.appendChild(btn);
-  }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", addBtn);
-  } else {
-    addBtn();
-  }
-})();
-// ===== ابزار موقت ۲: گزارش خریدها به تفکیک ماه شمسی (بعد از استفاده پاکش کن) =====
+// =====================================================================
+// ⚙️ ابزارهای موقت (یک دکمه‌ی شناور + منو)
+// وقتی کارت با این ابزارها تموم شد، همه‌ی این بخش (از همین خط تا آخر فایل) رو پاک کن.
+// =====================================================================
 (function () {
   const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
   const pad = (n) => String(n).padStart(2, "0");
   const fa = (n) => Number(n).toLocaleString("fa-IR");
+  const num = (v) => Number(v) || 0;
+  const nm = (r) => r.products?.name ?? "—";
+  const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 
+  // ---------- ابزارهای مشترک ----------
   function jalaliParts(isoDate) {
     const d = new Date(isoDate + "T12:00:00");
     const parts = new Intl.DateTimeFormat("en-US-u-ca-persian", {
@@ -403,13 +349,18 @@ window.DB = DB;
     const j = jalaliParts(iso);
     return `${j.y}/${pad(j.m)}/${pad(j.d)}`;
   };
+  const monthKey = (iso) => {
+    const j = jalaliParts(iso);
+    return j.y * 100 + j.m;
+  };
+  const monthLabel = (k) => `${MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)}`;
 
-  async function loadAll() {
+  async function loadPurchases() {
     const all = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await window.DB_CLIENT
         .from("purchases")
-        .select("id, invoice_id, quantity, unit_price, total_price, purchase_date, supplier_name, products(name)")
+        .select("id, invoice_id, product_id, quantity, unit_price, total_price, purchase_date, supplier_name, products(name)")
         .order("purchase_date", { ascending: true })
         .order("id", { ascending: true })
         .range(from, from + 999);
@@ -420,18 +371,117 @@ window.DB = DB;
     return all;
   }
 
-  const sumOf = (rows) => rows.reduce((s, r) => s + (Number(r.total_price) || 0), 0);
+  function monthGroups(rows) {
+    const groups = new Map();
+    for (const r of rows) {
+      if (!r.purchase_date) continue;
+      const k = monthKey(r.purchase_date);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    const keys = [...groups.keys()].sort((a, b) => b - a);
+    return { groups, keys };
+  }
+
+  /**
+   * پنجره‌ی گزارش تمام‌صفحه
+   * selects: [{ options: [[value, label], ...] }]
+   * update(values) => { summary, extra, text }
+   */
+  function reportModal({ selects = [], update }) {
+    const box = document.createElement("div");
+    box.style.cssText =
+      "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
+      "display:flex;flex-direction:column;gap:8px;direction:rtl;";
+
+    const selRow = document.createElement("div");
+    selRow.style.cssText = "display:flex;gap:8px;";
+    const sels = selects.map((s) => {
+      const el = document.createElement("select");
+      el.style.cssText = "flex:1;min-width:0;padding:12px;font-size:15px;";
+      s.options.forEach(([v, label]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = label;
+        el.appendChild(o);
+      });
+      selRow.appendChild(el);
+      return el;
+    });
+    if (sels.length) box.appendChild(selRow);
+
+    const summary = document.createElement("div");
+    summary.style.cssText =
+      "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
+      "font-size:14px;line-height:1.9;font-weight:600;";
+
+    const extra = document.createElement("div");
+    extra.style.cssText =
+      "background:#fff7e6;border:1px solid #f0c36d;border-radius:12px;padding:10px;" +
+      "font-size:13px;line-height:1.8;max-height:16vh;overflow:auto;";
+
+    const ta = document.createElement("textarea");
+    ta.readOnly = true;
+    ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
+
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "کپی";
+    copy.style.cssText = "padding:12px;font-size:16px;";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(ta.value);
+      } catch (e) {
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        document.execCommand("copy");
+      }
+      copy.textContent = "✅ کپی شد";
+    };
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "بستن";
+    close.style.cssText = "padding:12px;font-size:16px;";
+    close.onclick = () => box.remove();
+
+    const show = () => {
+      const r = update(sels.map((s) => s.value)) || {};
+      summary.innerHTML = r.summary || "";
+      summary.hidden = !r.summary;
+      extra.innerHTML = r.extra || "";
+      extra.hidden = !r.extra;
+      ta.value = r.text || "";
+      copy.textContent = "کپی";
+    };
+    sels.forEach((s) => { s.onchange = show; });
+
+    box.append(summary, extra, ta, copy, close);
+    document.body.appendChild(box);
+    show();
+  }
+
+  // ---------- ابزار ۱: لیست کالاها ----------
+  async function toolProductList() {
+    const products = await DB.getAllProducts();
+    const text = products.map((p) => String(p.id).slice(0, 8) + " | " + p.name).join("\n");
+    reportModal({
+      update: () => ({ summary: `کل کالاها: ${fa(products.length)}`, text }),
+    });
+  }
+
+  // ---------- ابزار ۲: گزارش ماه ----------
+  const sumOf = (rows) => rows.reduce((s, r) => s + num(r.total_price), 0);
 
   function stats(rows) {
     const invoices = new Set(rows.map((r) => r.invoice_id).filter(Boolean)).size;
     return { count: rows.length, invoices, sum: sumOf(rows) };
   }
 
-  /** اسم‌هایی که در این ماه بیشتر از یک بار ثبت شده‌اند + تعداد تکرارشان */
-  function duplicates(rows) {
+  function nameDuplicates(rows) {
     const map = new Map();
     for (const r of rows) {
-      const name = r.products?.name ?? "—";
+      const name = nm(r);
       const key = SearchUtils.normalizePersian(name);
       if (!map.has(key)) map.set(key, { name, count: 0 });
       map.get(key).count++;
@@ -441,7 +491,6 @@ window.DB = DB;
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "fa"));
   }
 
-  /** ردیف‌ها را بر اساس فاکتور جمع می‌کند */
   function invoiceGroups(rows) {
     const map = new Map();
     for (const r of rows) {
@@ -463,18 +512,12 @@ window.DB = DB;
     invs.forEach((v) => counts.set(invKey(v), (counts.get(invKey(v)) || 0) + 1));
     const keys = new Set([...counts].filter(([, c]) => c > 1).map(([k]) => k));
     let extra = 0;
-    for (const v of invs) {
-      const c = counts.get(invKey(v));
-      if (c > 1) extra += v.sum / c * (c - 1) / c * c / c; // محاسبه پایین‌تر دقیق‌تر انجام می‌شود
-    }
-    extra = 0;
     const seen = new Set();
     for (const v of invs) {
       const k = invKey(v);
-      if (keys.has(k)) {
-        if (seen.has(k)) extra += v.sum;
-        else seen.add(k);
-      }
+      if (!keys.has(k)) continue;
+      if (seen.has(k)) extra += v.sum;
+      else seen.add(k);
     }
     return { keys, extra, groups: keys.size };
   }
@@ -482,20 +525,17 @@ window.DB = DB;
   /** ردیف‌هایی که تعداد × قیمت واحد با مبلغ کلشان نمی‌خواند */
   function badRows(rows) {
     return rows.filter((r) => {
-      const calc = (Number(r.quantity) || 0) * (Number(r.unit_price) || 0);
-      const tot = Number(r.total_price) || 0;
+      const calc = num(r.quantity) * num(r.unit_price);
+      const tot = num(r.total_price);
       return Math.abs(calc - tot) > Math.max(10, tot * 0.01);
     });
   }
 
-  function line(r) {
-    return `${jdate(r.purchase_date)} | ${r.products?.name ?? "—"} | ${r.quantity} | ${r.unit_price} | ${r.total_price}`;
-  }
+  const rowLine = (r) => `${jdate(r.purchase_date)} | ${nm(r)} | ${r.quantity} | ${r.unit_price} | ${r.total_price}`;
 
-  function buildView(key, rows, view) {
-    const y = Math.floor(key / 100), m = key % 100;
+  function monthText(key, rows, view) {
     const st = stats(rows);
-    const head = `${MONTHS[m - 1]} ${y} — ${st.count} قلم — ${st.invoices} فاکتور — جمع ${st.sum}`;
+    const head = `${monthLabel(key)} — ${st.count} قلم — ${st.invoices} فاکتور — جمع ${st.sum}`;
 
     if (view === "invoices") {
       const invs = invoiceGroups(rows);
@@ -511,7 +551,7 @@ window.DB = DB;
       const info = dupInvoiceInfo(invs);
       const dupList = invs.filter((v) => info.keys.has(invKey(v)));
       const bad = badRows(rows);
-      const top = [...rows].sort((a, b) => (Number(b.total_price) || 0) - (Number(a.total_price) || 0)).slice(0, 10);
+      const top = [...rows].sort((a, b) => num(b.total_price) - num(a.total_price)).slice(0, 10);
 
       let t = head + "\n\n";
       t += `۱) فاکتورهای احتمالاً تکراری: ${dupList.length} فاکتور (اگه تکراری‌ها حذف بشن ${info.extra} کم می‌شه)\n`;
@@ -519,168 +559,52 @@ window.DB = DB;
         ? dupList.map((v) => `${jdate(v.date)} | ${v.supplier} | ${v.count} قلم | ${v.sum}`).join("\n")
         : "هیچ موردی نیست";
       t += `\n\n۲) ردیف‌هایی که تعداد × قیمت واحد با مبلغ کل نمی‌خونه: ${bad.length} ردیف\n`;
-      t += bad.length ? bad.map(line).join("\n") : "هیچ موردی نیست";
-      t += `\n\n۳) ۱۰ ردیف با بیشترین مبلغ:\n` + top.map(line).join("\n");
+      t += bad.length ? bad.map(rowLine).join("\n") : "هیچ موردی نیست";
+      t += `\n\n۳) ۱۰ ردیف با بیشترین مبلغ:\n` + top.map(rowLine).join("\n");
       return t;
     }
 
-    return head + "\n(تاریخ | کالا | تعداد | قیمت واحد | مبلغ کل)\n" + rows.map(line).join("\n");
+    return head + "\n(تاریخ | کالا | تعداد | قیمت واحد | مبلغ کل)\n" + rows.map(rowLine).join("\n");
   }
 
-  function addBtn() {
-    const btn = document.createElement("button");
-    btn.textContent = "📅 گزارش ماه";
-    btn.style.cssText =
-      "position:fixed;bottom:130px;left:12px;z-index:99999;padding:10px 14px;" +
-      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+  async function toolMonthly() {
+    const rows = await loadPurchases();
+    const { groups, keys } = monthGroups(rows);
+    if (!keys.length) { alert("خریدی ثبت نشده"); return; }
 
-    btn.onclick = async () => {
-      try {
-        btn.textContent = "...";
-        const rows = await loadAll();
-        btn.textContent = "📅 گزارش ماه";
+    reportModal({
+      selects: [
+        { options: keys.map((k) => [k, `${monthLabel(k)} (${groups.get(k).length} قلم)`]) },
+        { options: [["rows", "لیست ردیف‌ها"], ["invoices", "به تفکیک فاکتور"], ["suspects", "⚠️ موارد مشکوک"]] },
+      ],
+      update: ([k, view]) => {
+        const key = Number(k);
+        const list = groups.get(key);
+        const st = stats(list);
+        const info = dupInvoiceInfo(invoiceGroups(list));
+        const bad = badRows(list);
+        const dups = nameDuplicates(list);
+        const dupRows = dups.reduce((s, x) => s + x.count, 0);
 
-        const groups = new Map();
-        for (const r of rows) {
-          if (!r.purchase_date) continue;
-          const j = jalaliParts(r.purchase_date);
-          const key = j.y * 100 + j.m;
-          if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(r);
-        }
-        const keys = [...groups.keys()].sort((a, b) => b - a);
-        if (!keys.length) { alert("خریدی ثبت نشده"); return; }
-
-        const box = document.createElement("div");
-        box.style.cssText =
-          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
-          "display:flex;flex-direction:column;gap:8px;direction:rtl;";
-
-        const selRow = document.createElement("div");
-        selRow.style.cssText = "display:flex;gap:8px;";
-
-        const sel = document.createElement("select");
-        sel.style.cssText = "flex:1;padding:12px;font-size:15px;";
-        keys.forEach((k) => {
-          const o = document.createElement("option");
-          o.value = k;
-          o.textContent = `${MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)} (${groups.get(k).length} قلم)`;
-          sel.appendChild(o);
-        });
-
-        const viewSel = document.createElement("select");
-        viewSel.style.cssText = "flex:1;padding:12px;font-size:15px;";
-        [["rows", "لیست ردیف‌ها"], ["invoices", "به تفکیک فاکتور"], ["suspects", "⚠️ موارد مشکوک"]].forEach(([v, label]) => {
-          const o = document.createElement("option");
-          o.value = v;
-          o.textContent = label;
-          viewSel.appendChild(o);
-        });
-        selRow.append(sel, viewSel);
-
-        const summary = document.createElement("div");
-        summary.style.cssText =
-          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
-          "font-size:15px;line-height:1.9;font-weight:600;";
-
-        const dupBox = document.createElement("div");
-        dupBox.style.cssText =
-          "background:#fff7e6;border:1px solid #f0c36d;border-radius:12px;padding:10px;" +
-          "font-size:13px;line-height:1.8;max-height:16vh;overflow:auto;";
-
-        const ta = document.createElement("textarea");
-        ta.readOnly = true;
-        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
-
-        const show = () => {
-          const key = Number(sel.value);
-          const list = groups.get(key);
-          const st = stats(list);
-          const info = dupInvoiceInfo(invoiceGroups(list));
-          const bad = badRows(list);
-          summary.innerHTML =
-            `${MONTHS[(key % 100) - 1]} ${Math.floor(key / 100)}<br>` +
+        return {
+          summary:
+            `${monthLabel(key)}<br>` +
             `📦 تعداد قلم: ${fa(st.count)} &nbsp; 🧾 فاکتور: ${fa(st.invoices)}<br>` +
             `💰 جمع کل: ${fa(st.sum)} تومان<br>` +
             `⚠️ فاکتور احتمالاً تکراری: ${fa(info.groups)} مورد` +
             (info.extra ? ` (${fa(info.extra)} تومان)` : "") +
-            `<br>⚠️ ردیف ناسازگار: ${fa(bad.length)}`;
-
-          const dups = duplicates(list);
-          const dupRows = dups.reduce((s, x) => s + x.count, 0);
-          dupBox.innerHTML = dups.length
+            `<br>⚠️ ردیف ناسازگار: ${fa(bad.length)}`,
+          extra: dups.length
             ? `<b>🔁 اسم‌های تکراری: ${fa(dups.length)} مورد (جمعاً ${fa(dupRows)} ردیف)</b>` +
               dups.map((x) => `<div>${esc(x.name)} <b>× ${fa(x.count)}</b></div>`).join("")
-            : `<b>🔁 اسم تکراری‌ای تو این ماه نیست</b>`;
-
-          ta.value = buildView(key, list, viewSel.value);
+            : `<b>🔁 اسم تکراری‌ای تو این ماه نیست</b>`,
+          text: monthText(key, list, view),
         };
-        sel.onchange = show;
-        viewSel.onchange = show;
-        show();
-
-        const copy = document.createElement("button");
-        copy.textContent = "کپی";
-        copy.style.cssText = "padding:12px;font-size:16px;";
-        copy.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(ta.value);
-          } catch (e) {
-            ta.select();
-            ta.setSelectionRange(0, ta.value.length);
-            document.execCommand("copy");
-          }
-          copy.textContent = "✅ کپی شد";
-        };
-        const close = document.createElement("button");
-        close.textContent = "بستن";
-        close.style.cssText = "padding:12px;font-size:16px;";
-        close.onclick = () => box.remove();
-
-        box.append(selRow, summary, dupBox, ta, copy, close);
-        document.body.appendChild(box);
-      } catch (e) {
-        btn.textContent = "📅 گزارش ماه";
-        alert("خطا: " + e.message);
-      }
-    };
-    document.body.appendChild(btn);
-  }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", addBtn);
-  } else {
-    addBtn();
-  }
-})();
-// ===== ابزار موقت ۳: کالاهای با قیمت یکسان/نزدیک (بعد از استفاده پاکش کن) =====
-(function () {
-  const fa = (n) => Number(n).toLocaleString("fa-IR");
-
-  async function loadLastPrices() {
-    const rows = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await window.DB_CLIENT
-        .from("purchases")
-        .select("id, product_id, unit_price, purchase_date, products(id, name)")
-        .order("purchase_date", { ascending: false })
-        .order("id", { ascending: false })
-        .range(from, from + 999);
-      if (error) throw error;
-      rows.push(...(data ?? []));
-      if (!data || data.length < 1000) break;
-    }
-    const last = new Map();
-    for (const r of rows) {
-      if (!r.products || last.has(r.product_id)) continue;
-      last.set(r.product_id, {
-        id: r.products.id,
-        name: r.products.name,
-        price: Number(r.unit_price) || 0,
-      });
-    }
-    return [...last.values()].filter((p) => p.price > 0);
+      },
+    });
   }
 
+  // ---------- ابزار ۳: کالاهای با قیمت یکسان/نزدیک ----------
   function tokens(name) {
     const n = SearchUtils.normalizePersian(name)
       .replace(/(\d)(?=[^\d\s])/g, "$1 ")
@@ -695,7 +619,7 @@ window.DB = DB;
     return min > 0 && common / min >= 0.6;
   }
 
-  function groupsOf(products, tolPct, needSimilar) {
+  function priceGroups(products, tolPct, needSimilar) {
     const sorted = [...products].sort((a, b) => a.price - b.price);
     const clusters = [];
     let cur = [];
@@ -722,7 +646,7 @@ window.DB = DB;
     return out;
   }
 
-  function buildText(groups) {
+  function priceText(groups) {
     return groups.map((g) => {
       const lo = g[0].price, hi = g[g.length - 1].price;
       const head = lo === hi ? `💲 ${lo}` : `💲 ${lo} تا ${hi}`;
@@ -731,212 +655,35 @@ window.DB = DB;
     }).join("\n\n");
   }
 
-  const MODES = {
+  const PRICE_MODES = {
     same_sim: { label: "قیمت یکسان + اسم شبیه", tol: 0, sim: true },
     same: { label: "فقط قیمت یکسان", tol: 0, sim: false },
     near_sim: { label: "قیمت تا ۲٪ فرق + اسم شبیه", tol: 2, sim: true },
   };
 
-  function addBtn() {
-    const btn = document.createElement("button");
-    btn.textContent = "💲 قیمت‌های یکسان";
-    btn.style.cssText =
-      "position:fixed;bottom:180px;left:12px;z-index:99999;padding:10px 14px;" +
-      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
-
-    btn.onclick = async () => {
-      try {
-        btn.textContent = "...";
-        const products = await loadLastPrices();
-        btn.textContent = "💲 قیمت‌های یکسان";
-
-        const box = document.createElement("div");
-        box.style.cssText =
-          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
-          "display:flex;flex-direction:column;gap:8px;direction:rtl;";
-
-        const sel = document.createElement("select");
-        sel.style.cssText = "padding:12px;font-size:15px;";
-        Object.entries(MODES).forEach(([k, m]) => {
-          const o = document.createElement("option");
-          o.value = k;
-          o.textContent = m.label;
-          sel.appendChild(o);
-        });
-
-        const summary = document.createElement("div");
-        summary.style.cssText =
-          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
-          "font-size:15px;line-height:1.9;font-weight:600;";
-
-        const ta = document.createElement("textarea");
-        ta.readOnly = true;
-        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
-
-        const show = () => {
-          const m = MODES[sel.value];
-          const groups = groupsOf(products, m.tol, m.sim);
-          const count = groups.reduce((s, g) => s + g.length, 0);
-          summary.innerHTML =
-            `کل کالاهای دارای قیمت: ${fa(products.length)}<br>` +
-            `${fa(groups.length)} گروه — ${fa(count)} کالا`;
-          ta.value = groups.length ? buildText(groups) : "موردی پیدا نشد";
-        };
-        sel.onchange = show;
-        show();
-
-        const copy = document.createElement("button");
-        copy.textContent = "کپی";
-        copy.style.cssText = "padding:12px;font-size:16px;";
-        copy.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(ta.value);
-          } catch (e) {
-            ta.select();
-            ta.setSelectionRange(0, ta.value.length);
-            document.execCommand("copy");
-          }
-          copy.textContent = "✅ کپی شد";
-        };
-        const close = document.createElement("button");
-        close.textContent = "بستن";
-        close.style.cssText = "padding:12px;font-size:16px;";
-        close.onclick = () => box.remove();
-
-        box.append(sel, summary, ta, copy, close);
-        document.body.appendChild(box);
-      } catch (e) {
-        btn.textContent = "💲 قیمت‌های یکسان";
-        alert("خطا: " + e.message);
-      }
-    };
-    document.body.appendChild(btn);
-  }
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", addBtn);
-  } else {
-    addBtn();
-  }
-})();
-// ===== ابزار موقت: جابه‌جایی دکمه‌های شناور با انگشت =====
-(function () {
-  const KEY = "floating-btn-pos:";
-  const clamp = (v, min, max) => Math.min(Math.max(v, min), max);
-
-  function place(btn, left, top) {
-    const w = btn.offsetWidth, h = btn.offsetHeight;
-    btn.style.left = clamp(left, 0, window.innerWidth - w) + "px";
-    btn.style.top = clamp(top, 0, window.innerHeight - h) + "px";
-    btn.style.bottom = "auto";
-    btn.style.right = "auto";
-  }
-
-  function makeDraggable(btn) {
-    if (btn.dataset.draggable) return;
-    btn.dataset.draggable = "1";
-    const label = btn.textContent.trim();
-    btn.style.touchAction = "none";
-    btn.style.userSelect = "none";
-    btn.style.webkitUserSelect = "none";
-    btn.style.opacity = "0.9";
-
-    try {
-      const s = JSON.parse(localStorage.getItem(KEY + label) || "null");
-      if (s) place(btn, s.l, s.t);
-    } catch (e) {}
-
-    const orig = btn.onclick;
-    btn.onclick = function (e) {
-      if (btn._moved) { btn._moved = false; return; }
-      return orig && orig.call(btn, e);
-    };
-
-    let active = false, moved = false, startX = 0, startY = 0, baseL = 0, baseT = 0;
-
-    btn.addEventListener("pointerdown", (e) => {
-      active = true;
-      moved = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      const r = btn.getBoundingClientRect();
-      baseL = r.left;
-      baseT = r.top;
-      try { btn.setPointerCapture(e.pointerId); } catch (err) {}
-    });
-
-    btn.addEventListener("pointermove", (e) => {
-      if (!active) return;
-      const dx = e.clientX - startX, dy = e.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 8) return;
-      moved = true;
-      e.preventDefault();
-      place(btn, baseL + dx, baseT + dy);
-    });
-
-    const end = () => {
-      if (!active) return;
-      active = false;
-      if (moved) {
-        btn._moved = true;
-        setTimeout(() => { btn._moved = false; }, 350);
-        try {
-          const r = btn.getBoundingClientRect();
-          localStorage.setItem(KEY + label, JSON.stringify({ l: r.left, t: r.top }));
-        } catch (err) {}
-      }
-    };
-    btn.addEventListener("pointerup", end);
-    btn.addEventListener("pointercancel", end);
-  }
-
-  function scan() {
-    document.querySelectorAll("button").forEach((b) => {
-      if (b.style.position === "fixed" && b.style.zIndex === "99999") makeDraggable(b);
-    });
-  }
-
-  scan();
-  document.addEventListener("DOMContentLoaded", scan);
-  setTimeout(scan, 500);
-  new MutationObserver(scan).observe(document.body, { childList: true });
-})();
-// ===== ابزار موقت ۴: قیمت‌های قاطی‌شده و ردیف‌های تکراری (بعد از استفاده پاکش کن) =====
-(function () {
-  const MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور","مهر","آبان","آذر","دی","بهمن","اسفند"];
-  const pad = (n) => String(n).padStart(2, "0");
-  const fa = (n) => Number(n).toLocaleString("fa-IR");
-  const num = (v) => Number(v) || 0;
-  const nm = (r) => r.products?.name ?? "—";
-
-  function jalaliParts(isoDate) {
-    const d = new Date(isoDate + "T12:00:00");
-    const parts = new Intl.DateTimeFormat("en-US-u-ca-persian", {
-      year: "numeric", month: "numeric", day: "numeric",
-    }).formatToParts(d);
-    const get = (t) => Number(parts.find((p) => p.type === t).value);
-    return { y: get("year"), m: get("month"), d: get("day") };
-  }
-  const jdate = (iso) => {
-    const j = jalaliParts(iso);
-    return `${j.y}/${pad(j.m)}/${pad(j.d)}`;
-  };
-
-  async function loadAll() {
-    const all = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await window.DB_CLIENT
-        .from("purchases")
-        .select("id, invoice_id, product_id, quantity, unit_price, total_price, purchase_date, products(name)")
-        .order("purchase_date", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, from + 999);
-      if (error) throw error;
-      all.push(...(data ?? []));
-      if (!data || data.length < 1000) break;
+  async function toolSamePrices() {
+    const rows = await loadPurchases(); // مرتب‌شده از قدیم به جدید، پس آخری = آخرین قیمت
+    const last = new Map();
+    for (const r of rows) {
+      last.set(r.product_id, { id: r.product_id, name: nm(r), price: num(r.unit_price) });
     }
-    return all;
+    const products = [...last.values()].filter((p) => p.price > 0);
+
+    reportModal({
+      selects: [{ options: Object.entries(PRICE_MODES).map(([k, m]) => [k, m.label]) }],
+      update: ([mode]) => {
+        const m = PRICE_MODES[mode];
+        const groups = priceGroups(products, m.tol, m.sim);
+        const count = groups.reduce((s, g) => s + g.length, 0);
+        return {
+          summary: `کل کالاهای دارای قیمت: ${fa(products.length)}<br>${fa(groups.length)} گروه — ${fa(count)} کالا`,
+          text: groups.length ? priceText(groups) : "موردی پیدا نشد",
+        };
+      },
+    });
   }
 
+  // ---------- ابزار ۴: قیمت‌های قاطی‌شده و ردیف‌های تکراری ----------
   function analyze(rows) {
     // الف) یک کالا با چند قیمت مختلف
     const byProduct = new Map();
@@ -976,7 +723,7 @@ window.DB = DB;
     return { mixed, dups, dupExtra, dupRows, cross };
   }
 
-  function buildText(view, a) {
+  function mixedText(view, a) {
     if (view === "mixed") {
       if (!a.mixed.length) return "موردی نیست";
       return a.mixed.map((list) =>
@@ -987,7 +734,7 @@ window.DB = DB;
     }
     if (view === "dups") {
       if (!a.dups.length) return "موردی نیست";
-      return a.dups
+      return [...a.dups]
         .sort((x, y) => nm(x[0]).localeCompare(nm(y[0]), "fa"))
         .map((g) => `${nm(g[0])} | ${jdate(g[0].purchase_date)} | ${g[0].quantity} × ${g[0].unit_price} | ${g.length} بار`)
         .join("\n");
@@ -999,111 +746,153 @@ window.DB = DB;
     }).join("\n\n");
   }
 
-  function addBtn() {
-    const btn = document.createElement("button");
-    btn.textContent = "🔍 قیمت‌های قاطی";
-    btn.style.cssText =
-      "position:fixed;bottom:230px;left:12px;z-index:99999;padding:10px 14px;" +
-      "border-radius:10px;border:0;background:#222;color:#fff;font-size:14px;";
+  async function toolMixed() {
+    const rows = await loadPurchases();
+    const { groups, keys } = monthGroups(rows);
+    if (!keys.length) { alert("خریدی ثبت نشده"); return; }
 
-    btn.onclick = async () => {
-      try {
-        btn.textContent = "...";
-        const rows = await loadAll();
-        btn.textContent = "🔍 قیمت‌های قاطی";
-
-        const groups = new Map();
-        for (const r of rows) {
-          if (!r.purchase_date) continue;
-          const j = jalaliParts(r.purchase_date);
-          const key = j.y * 100 + j.m;
-          if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(r);
-        }
-        const keys = [...groups.keys()].sort((a, b) => b - a);
-        if (!keys.length) { alert("خریدی ثبت نشده"); return; }
-
-        const box = document.createElement("div");
-        box.style.cssText =
-          "position:fixed;inset:0;z-index:100000;background:#fff;padding:12px;" +
-          "display:flex;flex-direction:column;gap:8px;direction:rtl;";
-
-        const selRow = document.createElement("div");
-        selRow.style.cssText = "display:flex;gap:8px;";
-
-        const sel = document.createElement("select");
-        sel.style.cssText = "flex:1;padding:12px;font-size:15px;";
-        keys.forEach((k) => {
-          const o = document.createElement("option");
-          o.value = k;
-          o.textContent = `${MONTHS[(k % 100) - 1]} ${Math.floor(k / 100)}`;
-          sel.appendChild(o);
-        });
-
-        const viewSel = document.createElement("select");
-        viewSel.style.cssText = "flex:1;padding:12px;font-size:15px;";
-        [["mixed", "یک کالا با چند قیمت"], ["dups", "ردیف کاملاً تکراری"], ["cross", "قیمت و تعداد یکسان زیر کالاهای مختلف"]]
-          .forEach(([v, label]) => {
-            const o = document.createElement("option");
-            o.value = v;
-            o.textContent = label;
-            viewSel.appendChild(o);
-          });
-        selRow.append(sel, viewSel);
-
-        const summary = document.createElement("div");
-        summary.style.cssText =
-          "background:#173B3F;color:#fff;border-radius:12px;padding:12px 14px;" +
-          "font-size:14px;line-height:1.9;font-weight:600;";
-
-        const ta = document.createElement("textarea");
-        ta.readOnly = true;
-        ta.style.cssText = "flex:1;font-size:13px;direction:rtl;";
-
-        const show = () => {
-          const list = groups.get(Number(sel.value));
-          const a = analyze(list);
-          summary.innerHTML =
+    reportModal({
+      selects: [
+        { options: keys.map((k) => [k, monthLabel(k)]) },
+        { options: [["mixed", "یک کالا با چند قیمت"], ["dups", "ردیف کاملاً تکراری"], ["cross", "قیمت و تعداد یکسان زیر کالاهای مختلف"]] },
+      ],
+      update: ([k, view]) => {
+        const list = groups.get(Number(k));
+        const a = analyze(list);
+        return {
+          summary:
             `کل ردیف‌های این ماه: ${fa(list.length)}<br>` +
             `🔸 کالای با چند قیمت: ${fa(a.mixed.length)}<br>` +
             `🔁 ردیف تکراری: ${fa(a.dupRows)} ردیف (${fa(a.dupExtra)} تومان اضافه)<br>` +
-            `❓ گروه قیمت یکسان زیر چند اسم: ${fa(a.cross.length)}`;
-          ta.value = buildText(viewSel.value, a);
+            `❓ گروه قیمت یکسان زیر چند اسم: ${fa(a.cross.length)}`,
+          text: mixedText(view, a),
         };
-        sel.onchange = show;
-        viewSel.onchange = show;
-        show();
-
-        const copy = document.createElement("button");
-        copy.textContent = "کپی";
-        copy.style.cssText = "padding:12px;font-size:16px;";
-        copy.onclick = async () => {
-          try {
-            await navigator.clipboard.writeText(ta.value);
-          } catch (e) {
-            ta.select();
-            ta.setSelectionRange(0, ta.value.length);
-            document.execCommand("copy");
-          }
-          copy.textContent = "✅ کپی شد";
-        };
-        const close = document.createElement("button");
-        close.textContent = "بستن";
-        close.style.cssText = "padding:12px;font-size:16px;";
-        close.onclick = () => box.remove();
-
-        box.append(selRow, summary, ta, copy, close);
-        document.body.appendChild(box);
-      } catch (e) {
-        btn.textContent = "🔍 قیمت‌های قاطی";
-        alert("خطا: " + e.message);
-      }
-    };
-    document.body.appendChild(btn);
+      },
+    });
   }
+
+  // ---------- منوی شناور ⚙️ ----------
+  const TOOLS = [
+    ["📋 لیست کالاها", toolProductList],
+    ["📅 گزارش ماه", toolMonthly],
+    ["💲 قیمت‌های یکسان", toolSamePrices],
+    ["🔍 قیمت‌های قاطی", toolMixed],
+  ];
+
+  async function runTool(fn) {
+    const hasLoading = typeof setLoading === "function";
+    try {
+      if (hasLoading) setLoading(true, "در حال آماده‌سازی…");
+      await fn();
+    } catch (e) {
+      alert("خطا: " + (e?.message || e));
+    } finally {
+      if (hasLoading) setLoading(false);
+    }
+  }
+
+  function initHub() {
+    const KEY = "tools-gear-pos";
+    const gear = document.createElement("button");
+    gear.type = "button";
+    gear.textContent = "⚙️";
+    gear.setAttribute("aria-label", "ابزارها");
+    gear.style.cssText =
+      "position:fixed;left:12px;top:" + Math.max(80, window.innerHeight - 150) + "px;" +
+      "width:46px;height:46px;border-radius:50%;border:0;padding:0;background:#222;color:#fff;" +
+      "font-size:22px;line-height:46px;text-align:center;z-index:99999;opacity:.85;" +
+      "touch-action:none;user-select:none;-webkit-user-select:none;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,.35);";
+
+    const place = (l, t) => {
+      const w = gear.offsetWidth || 46, h = gear.offsetHeight || 46;
+      gear.style.left = clamp(l, 0, window.innerWidth - w) + "px";
+      gear.style.top = clamp(t, 0, window.innerHeight - h) + "px";
+    };
+
+    document.body.appendChild(gear);
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || "null");
+      if (s) place(s.l, s.t);
+    } catch (e) {}
+
+    let menu = null;
+    const closeMenu = () => {
+      if (menu) { menu.remove(); menu = null; }
+    };
+    const openMenu = () => {
+      menu = document.createElement("div");
+      menu.style.cssText =
+        "position:fixed;z-index:99998;background:#222;color:#fff;border-radius:14px;padding:6px;" +
+        "display:flex;flex-direction:column;gap:4px;direction:rtl;box-shadow:0 4px 16px rgba(0,0,0,.4);";
+      TOOLS.forEach(([label, fn]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.style.cssText =
+          "padding:12px 16px;font-size:15px;border:0;border-radius:10px;background:#333;" +
+          "color:#fff;text-align:right;white-space:nowrap;";
+        b.onclick = () => { closeMenu(); runTool(fn); };
+        menu.appendChild(b);
+      });
+      document.body.appendChild(menu);
+
+      const r = gear.getBoundingClientRect();
+      const mw = menu.offsetWidth, mh = menu.offsetHeight;
+      let top = r.top > window.innerHeight / 2 ? r.top - mh - 8 : r.bottom + 8;
+      top = clamp(top, 8, window.innerHeight - mh - 8);
+      const left = clamp(r.left, 8, window.innerWidth - mw - 8);
+      menu.style.top = top + "px";
+      menu.style.left = left + "px";
+    };
+
+    document.addEventListener("pointerdown", (e) => {
+      if (menu && !menu.contains(e.target) && e.target !== gear) closeMenu();
+    }, true);
+
+    let active = false, moved = false, sx = 0, sy = 0, bl = 0, bt = 0;
+
+    gear.addEventListener("pointerdown", (e) => {
+      active = true;
+      moved = false;
+      sx = e.clientX;
+      sy = e.clientY;
+      const r = gear.getBoundingClientRect();
+      bl = r.left;
+      bt = r.top;
+      try { gear.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+
+    gear.addEventListener("pointermove", (e) => {
+      if (!active) return;
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 8) return;
+      if (!moved) closeMenu();
+      moved = true;
+      e.preventDefault();
+      place(bl + dx, bt + dy);
+    });
+
+    gear.addEventListener("pointerup", () => {
+      if (!active) return;
+      active = false;
+      if (moved) {
+        try {
+          const r = gear.getBoundingClientRect();
+          localStorage.setItem(KEY, JSON.stringify({ l: r.left, t: r.top }));
+        } catch (err) {}
+      } else {
+        if (menu) closeMenu();
+        else openMenu();
+      }
+    });
+
+    gear.addEventListener("pointercancel", () => { active = false; });
+  }
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", addBtn);
+    document.addEventListener("DOMContentLoaded", initHub);
   } else {
-    addBtn();
+    initHub();
   }
 })();

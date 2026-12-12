@@ -1,0 +1,11 @@
+{
+  "appId": "com.invoiceshop.app",
+  "appName": "دفتر خرید مغازه",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}
